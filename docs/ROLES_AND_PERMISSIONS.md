@@ -1,0 +1,111 @@
+# Roles and permissions
+
+This document is the shared contract for every IOSIS Operations Hub module. The source of truth is [`src/lib/auth/permissions.ts`](../src/lib/auth/permissions.ts); server-side enforcement lives in [`src/lib/auth/authorize.ts`](../src/lib/auth/authorize.ts).
+
+## Roles
+
+The application has exactly two system roles, defined by the Prisma enum `UserRole`. Do not add roles without team agreement.
+
+| Role | Who | Scope |
+|---|---|---|
+| `MANAGER` | Company management and operations managers | All records: orders, quotations, finance, employees, assignments, scheduling, workload, equipment, work completion, reports, user administration, audit history |
+| `WORKER` | Field staff | Only their own assignments, schedule, assigned equipment, personal workload and work completion |
+
+- There is **no limit** on the number of managers or workers. Every manager has **identical** permissions and can manage records created by any other manager.
+- Each person has their own `User` record, sessions and audit history, even when two people share a role.
+- Any other role value (missing, misspelled, a future role not yet supported) is **denied everything**. It never falls back to worker access.
+
+## Permissions
+
+| Permission | MANAGER | WORKER | Kind |
+|---|:---:|:---:|---|
+| `orders.view` / `orders.manage` | ✅ / ✅ | — | read / write |
+| `quotes.view` / `quotes.manage` | ✅ / ✅ | — | read / write |
+| `finance.view` | ✅ | — | read |
+| `employees.view` / `employees.manage` | ✅ / ✅ | — | read / write |
+| `assignments.view_all` / `assignments.manage` | ✅ / ✅ | — | read / write |
+| `schedule.view_all` / `schedule.manage` | ✅ / ✅ | — | read / write |
+| `workload.view_all` / `workload.manage` | ✅ / ✅ | — | read / write |
+| `equipment.view_all` / `equipment.manage` | ✅ / ✅ | — | read / write |
+| `work_completion.view_all` / `work_completion.manage` | ✅ / ✅ | — | read / write |
+| `reports.view` | ✅ | — | read |
+| `users.manage` | ✅ | — | write (user administration, incl. roles) |
+| `audit.view` | ✅ | — | read |
+| `employees.view_own` | ✅ | ✅ | read own employee profile |
+| `assignments.view_own` | — | ✅ | read, own records only |
+| `assignments.respond_own` | — | ✅ | write: accept/decline own assignment |
+| `schedule.view_own` | — | ✅ | read, own |
+| `equipment.view_own` | — | ✅ | read, own |
+| `workload.view_own` | ✅ | ✅ | read, own |
+| `work_completion.view_own` | — | ✅ | read, own |
+| `work_completion.submit_own` | — | ✅ | write: report completion of own work |
+
+### Read is not write
+
+Permission to **view** a record never grants permission to **change** it. `*.view*` permissions allow reading only; changes require `*.manage`, `*.respond_own` or `*.submit_own`. Each endpoint must check the permission for what it actually does (a `GET` checks a read permission, a `PATCH`/`POST`/`DELETE` checks a write permission).
+
+Record-level rules are listed in `RECORD_ACCESS` in `permissions.ts`, with read and write actions separated:
+
+| Resource | `read` | write actions |
+|---|---|---|
+| `employeeProfile` | `employees.view` or own + `employees.view_own` (owner = the employee's `User.id`) | `manage` (`employees.manage`) |
+| `assignment` | `assignments.view_all` or own + `assignments.view_own` | `manage` (`assignments.manage`), `respond` (own + `assignments.respond_own`) |
+| `schedule` | `schedule.view_all` or own + `schedule.view_own` | `manage` (`schedule.manage`) |
+| `equipment` | `equipment.view_all` or own + `equipment.view_own` | `manage` (`equipment.manage`) |
+| `workload` | `workload.view_all` or own + `workload.view_own` | `manage` (`workload.manage`) |
+| `workCompletion` | `work_completion.view_all` or own + `work_completion.view_own` | `submit` (own + `work_completion.submit_own`), `manage` (`work_completion.manage`) |
+
+## Mandatory rules for every business endpoint
+
+1. **Every** business API route and server action must call `requirePermission(...)` or `requireRecordAccess(...)` from `authorize.ts` **before** reading or changing data. Hiding a button in the UI is not a security check.
+2. **Ownership comes from the database.** For `requireRecordAccess`, load the record and return its owner (for example `assignment.workerId`). Never use an owner ID, user ID or role sent by the client.
+3. **Deny by default.** Never write `if (role === "MANAGER") … else /* worker */ …`. Use `hasPermission` / `switch` with a `default` that denies.
+4. **Audit every change** with `recordAudit(tx, user, { action, entityType, entityId, metadata })`, where `user` is the signed-in user returned by the authorization helper. Use the transaction client so the audit record commits or rolls back together with the change. This keeps individual accountability even though all managers share the same permissions.
+5. **Role changes** are made only by a server-side administrative endpoint protected by `users.manage`, and are audited. Telegram sign-in never creates users and never changes a role; users cannot choose or raise their own role.
+6. Filter list queries for workers by the signed-in user (`where: { workerId: user.id }`) in addition to the permission check.
+
+### Example
+
+```ts
+import { NextResponse } from "next/server";
+import { authorizationErrorResponse, recordAudit, requireRecordAccess } from "@/lib/auth/authorize";
+import { prisma } from "@/lib/prisma";
+
+// Worker accepts or declines their own assignment.
+export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = await params;
+    const user = await requireRecordAccess("assignment", "respond", async () => {
+      const assignment = await prisma.assignment.findUnique({ where: { id }, select: { workerId: true } });
+      return assignment ? { ownerUserId: assignment.workerId } : null; // owner from the database
+    });
+
+    const { accepted } = (await request.json()) as { accepted: boolean };
+    await prisma.$transaction(async (tx) => {
+      await tx.assignment.update({ where: { id }, data: { status: accepted ? "ACCEPTED" : "DECLINED" } });
+      await recordAudit(tx, user, { action: "assignment.respond", entityType: "Assignment", entityId: id, metadata: { accepted } });
+    });
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    const denied = authorizationErrorResponse(error);
+    if (denied) return denied;
+    throw error;
+  }
+}
+```
+
+(`Assignment` does not exist yet; the example only shows the pattern.)
+
+## Review checklist for pull requests
+
+- [ ] Every new route/server action calls `requirePermission` or `requireRecordAccess` first.
+- [ ] Read endpoints check read permissions; write endpoints check write permissions.
+- [ ] Record owners are loaded from the database, not from the request.
+- [ ] Worker list queries are filtered by the signed-in user's ID.
+- [ ] Every change writes an audit record with the real actor.
+- [ ] No `else` branch grants worker (or any) access to an unknown role.
+- [ ] New permissions are added to `permissions.ts`, this document and `scripts/verify-permissions.mjs`.
+
+## Tests
+
+`npm run verify:permissions` (Windows PowerShell: `npm.cmd run verify:permissions`) checks the permission matrix, deny-by-default, read/write separation and ownership rules. Node.js 22.18 or later is required for this script.

@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { DevSignIn } from "@/components/dev-sign-in";
+import type { DevSignInOption } from "@/lib/auth/dev-auth";
 
 type TelegramWebApp = {
   initData: string;
@@ -15,7 +17,12 @@ declare global {
   }
 }
 
-export function SignIn() {
+type SignInProps = {
+  /** Present only when development sign-in is available (see dev-auth.ts). */
+  devSignInOptions?: DevSignInOption[];
+};
+
+export function SignIn({ devSignInOptions }: SignInProps) {
   const [message, setMessage] = useState("Open this workspace from the IOSIS Telegram app to sign in.");
 
   useEffect(() => {
@@ -54,6 +61,7 @@ export function SignIn() {
             <span className="notice-dot" />
             {message}
           </div>
+          {devSignInOptions && <DevSignIn options={devSignInOptions} />}
         </div>
         <footer className="page-footer">IOSIS OPERATIONS HUB <span>FOUNDATION PREVIEW</span></footer>
       </div>

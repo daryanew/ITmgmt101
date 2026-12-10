@@ -4,12 +4,18 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:local": "node scripts/dev-local.mjs",
     "build": "prisma generate && next build",
     "start": "next start",
     "lint": "next lint",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "db:seed": "node --env-file=.env prisma/seed.mjs",
+    "db:verify-security": "node --env-file=.env scripts/verify-db-security.mjs",
+    "verify:dev-auth": "node scripts/verify-dev-auth.mjs",
+    "verify:permissions": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-permissions.mjs",
+    "verify:employees": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env scripts/verify-employees.mjs"
   },
   "dependencies": {
     "@prisma/client": "^6.19.0",

@@ -9,7 +9,11 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en">
+    // The Telegram Web App SDK (loaded beforeInteractive) intentionally sets CSS
+    // variables such as --tg-viewport-height on <html> before React hydrates.
+    // suppressHydrationWarning applies to this element's own attributes only;
+    // mismatches in <body> and all children are still reported.
+    <html lang="en" suppressHydrationWarning>
       <body>
         <Script src="https://telegram.org/js/telegram-web-app.js" strategy="beforeInteractive" />
         {children}
