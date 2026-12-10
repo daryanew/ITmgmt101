@@ -59,9 +59,13 @@ export function SignIn() {
           <p className="eyebrow">YOUR TEAM, IN SYNC</p>
           <h1>Operations,<br />with a clearer view.</h1>
           <p className="subheading">A shared workspace for the people and work that keep IOSIS moving.</p>
-          <Link className="telegram-login-button" href="/api/auth/telegram/login">
+          <button
+            className="telegram-login-button"
+            onClick={() => window.location.assign("/api/auth/telegram/login")}
+            type="button"
+          >
             Continue with Telegram
-          </Link>
+          </button>
           <div className="login-notice" role="status">
             <span className="notice-dot" />
             {message}
