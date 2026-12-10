@@ -16,9 +16,18 @@ declare global {
 }
 
 export function SignIn() {
-  const [message, setMessage] = useState("Open this workspace from the IOSIS Telegram app to sign in.");
+  const [message, setMessage] = useState("Sign in with your Telegram account to access the workspace.");
 
   useEffect(() => {
+    const authError = new URLSearchParams(window.location.search).get("authError");
+    if (authError === "not-configured") {
+      setMessage("Telegram browser sign-in isn't configured yet. Open the Mini App in Telegram or contact a manager.");
+    } else if (authError === "unauthorized") {
+      setMessage("Your Telegram account doesn't have access yet. Ask a manager to add or reactivate your account.");
+    } else if (authError === "telegram") {
+      setMessage("Telegram sign-in could not be completed. Please try again.");
+    }
+
     const webApp = window.Telegram?.WebApp;
     if (!webApp?.initData) return;
 
@@ -50,6 +59,9 @@ export function SignIn() {
           <p className="eyebrow">YOUR TEAM, IN SYNC</p>
           <h1>Operations,<br />with a clearer view.</h1>
           <p className="subheading">A shared workspace for the people and work that keep IOSIS moving.</p>
+          <Link className="telegram-login-button" href="/api/auth/telegram/login">
+            Continue with Telegram
+          </Link>
           <div className="login-notice" role="status">
             <span className="notice-dot" />
             {message}
