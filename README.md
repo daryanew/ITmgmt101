@@ -10,6 +10,12 @@ Group members:
 - Yuliya Drozdova, student ID 260602
 - Irodakhon Ikromkhonova, student ID 260733
 
+## Project links and onboarding
+
+- [Live app](https://i-tmgmt101.vercel.app/)
+- [GitHub repository](https://github.com/daryanew/ITmgmt101) (private; request access from the repository owner)
+- [Team onboarding guide](./docs/TEAM_ONBOARDING.md)
+
 ## Foundation
 
 - Next.js App Router and TypeScript web application.
