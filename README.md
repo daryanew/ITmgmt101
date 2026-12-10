@@ -25,7 +25,7 @@ The dashboards are a foundation shell only. Staff/events, equipment workflows, a
 Requirements: Node.js 20.9 or later and a PostgreSQL database.
 
 1. Install dependencies with `npm install`.
-2. Copy `.env.example` to `.env` and set `DATABASE_URL` and `TELEGRAM_BOT_TOKEN`. Keep the bot token private and server-side.
+2. Copy `.env.example` to `.env`. For Supabase, set `DATABASE_URL` to the PostgreSQL transaction-pooler URI (port `6543`) and `DIRECT_URL` to the session-pooler URI (port `5432`). Set `TELEGRAM_BOT_TOKEN` for Telegram sign-in. Keep all credentials private and server-side.
 3. Create/update the local database schema with `npm run db:push`.
 4. Start the development server with `npm run dev`.
 
