@@ -162,6 +162,13 @@ check(
   !/prisma\.user\.(update|updateMany|upsert|create|createMany|delete|deleteMany)\b/.test(telegramRoute),
 );
 check("Telegram sign-in only reads User by telegramId", /prisma\.user\.findUnique\(/.test(telegramRoute));
+// Browser Telegram sign-in (OIDC callback, merged from main) follows the same contract.
+const oidcCallback = readFileSync(new URL("../src/app/api/auth/telegram/callback/route.ts", import.meta.url), "utf8");
+check(
+  "Telegram browser sign-in (OIDC callback) does not write to User",
+  !/prisma\.user\.(update|updateMany|upsert|create|createMany|delete|deleteMany)\b/.test(oidcCallback),
+);
+check("Telegram browser sign-in only reads User by telegramId", /prisma\.user\.findUnique\(/.test(oidcCallback));
 
 // ============================================================== B. HTTP checks
 const args = process.argv.slice(2);

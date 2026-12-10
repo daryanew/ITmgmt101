@@ -3,11 +3,12 @@ import { getDevSignInOptions, isDevAuthAvailable } from "@/lib/auth/dev-auth";
 import { parseRole } from "@/lib/auth/permissions";
 import { getCurrentUser } from "@/lib/auth/session";
 import { AppHeader, MANAGER_NAV, WORKER_NAV } from "@/components/app-header";
+import { MyAssignments } from "@/components/my-assignments";
 import { SignIn } from "@/components/sign-in";
 import { SignOutButton } from "@/components/sign-out-button";
 
 const managerModules: { title: string; detail: string; status: string; href?: string }[] = [
-  { title: "Team & assignments", detail: "Employee directory and profiles", status: "Open employees", href: "/employees" },
+  { title: "Team & assignments", detail: "Manage team members and assigned work", status: "Open workspace", href: "/team" },
   { title: "Equipment", detail: "Availability and condition tracking", status: "Coming soon" },
   { title: "Operations", detail: "Events and activity overview", status: "Coming soon" },
 ];
@@ -76,16 +77,9 @@ function WorkerWorkspace({ displayName }: { displayName: string }) {
       <section className="welcome">
         <p className="eyebrow">WORKER WORKSPACE</p>
         <h1>Welcome, {displayName}.</h1>
-        <p className="subheading">Your assignments and equipment tools will appear here.</p>
+        <p className="subheading">Your assignments and status updates are here.</p>
       </section>
-      <section className="worker-empty">
-        <span className="empty-mark">+</span>
-        <h2>Your workspace is ready</h2>
-        <p>When your team modules are connected, you&apos;ll see assignments and equipment updates here.</p>
-        <Link className="button-secondary empty-action" href="/profile">
-          View my profile
-        </Link>
-      </section>
+      <MyAssignments />
       <footer className="page-footer">IOSIS OPERATIONS HUB <span>FOUNDATION PREVIEW</span></footer>
     </main>
   );
