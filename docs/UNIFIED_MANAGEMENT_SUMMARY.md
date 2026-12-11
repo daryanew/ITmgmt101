@@ -50,19 +50,30 @@ The test scripts are **separate suites**. Each `--url` total already includes th
 | Command | Unit checks | HTTP checks | Total | Failed |
 |---|---|---|---|---|
 | `verify:permissions` | 215 | — | 215 | 0 |
-| `verify:employees -- --url …` (directory, profiles, editing, status rules) | 124 | 70 | 194 | 0 |
-| `verify:assignments -- --url …` (registration, Team routes, assignments, concurrency, audit) | 68 | 126 | 194 | 0 |
+| `verify:employees -- --url …` (directory, profiles, editing, status rules) | 126 | 70 | 196 | 0 |
+| `verify:assignments -- --url …` (registration, Team routes, assignments, concurrency, audit) | 68 | 150 | 218 | 0 |
 | `verify:dev-auth -- --url …` (development server) | 41 | 19 | 60 | 0 |
 | `db:verify-security` | — | — | 54 | 0 |
 | Production `verify:dev-auth -- --url … --expect-disabled` | 41 | 18 | 59 | 0 |
 
-TypeScript and ESLint report no errors. The production build succeeds with 21 routes. The equal totals of 194 for the two `--url` suites are a coincidence.
+TypeScript and ESLint report no errors. The production build succeeds with 21 routes. Counts updated after the follow-up deadlock fix: +2 static lock-order checks in `verify-employees`, +24 race-test checks in `verify-assignments`.
 
 ## Defect found by the integration tests: deadlock
 
 - **Symptom:** deactivating a worker while an assignment was being created for them occasionally returned HTTP 500 (PostgreSQL `40P01 deadlock detected`).
 - **Cause:** `setEmployeeActive` locks `User` rows `FOR UPDATE` in ID order. `createAssignment` locked the assignee only; the insert's foreign-key check then locked the creator (a manager row) later and out of order.
 - **Fix:** `createAssignment` locks the assignee and the creator together with `ORDER BY id FOR SHARE` before any other statement. A repeated race test passed 5 of 5 rounds without errors. Both transactions now take row locks in the same global order.
+
+## Follow-up fix: deadlock between profile editing and deactivation
+
+- **Symptom:** editing an employee's profile while the same employee was being deactivated could return HTTP 500 (`40P01 deadlock detected`). The new race test reproduced it before the fix (1 of 20 rounds; the server log showed `40P01` raised in `setEmployeeActive`).
+- **Cause:** `updateEmployeeProfile` took no explicit locks. Its `displayName` update locked the target row first; the audit insert's foreign-key check locked the actor (manager) row later. `setEmployeeActive` locks the same rows in ascending ID order, so when the employee's ID sorts after the manager's, the two transactions waited for each other.
+- **Fix:** `updateEmployeeProfile` now locks the target and actor rows together (`ORDER BY id FOR UPDATE`) before any other statement. All three operations that touch `User` rows — profile update, activation/deactivation, assignment creation — now take their `User` row locks up front in ascending ID order. Permissions, transactional audit, session revocation and the last-active-manager rule are unchanged.
+- **Verification:**
+  - a read-only lock diagnostic (rolled-back transactions, no writes) showed a deterministic `40P01` with the old lock order and no error with the new order;
+  - the HTTP race test (10 two-way + 10 three-way rounds) passed in 3 of 3 corrected runs, with no HTTP 500;
+  - a static check in `verify-employees.mjs` asserts the lock comes before the first write.
+- **Scope of the claim:** this covers the tested combinations (profile update, activation/deactivation and assignment creation on the same employee). It does not prove that no other deadlock is possible in future code; new operations that write `User` rows must follow the same lock order.
 
 ## Database synchronization for the team
 
@@ -82,7 +93,8 @@ npm.cmd run db:verify-security   # expected: 54/54
 ## Remaining limitations
 
 - The *Team members* panel on `/team` still exists, pending its author's approval.
-- **Possible deadlock between profile editing and deactivation (Phase 1 code, not changed in this step):** `updateEmployeeProfile` updates the user row before its audit insert locks the actor, so a profile edit and a deactivation of the same employee at the same moment can still deadlock. PostgreSQL aborts one transaction completely (no partial data), and the user gets an error. Recommended follow-up: lock the target and actor rows in ID order at the start of `updateEmployeeProfile`.
+- ~~Possible deadlock between profile editing and deactivation~~ — fixed (see "Follow-up fix" above).
+- **Performance risk — intermittent Prisma `P2024` (connection-pool timeout):** during heavy parallel HTTP testing, one request failed with HTTP 500 because Prisma could not obtain a database connection within 10 s (while reading the session, before any business logic). It was not a lock problem and did not repeat in two reruns. Likely cause: connection limits of the Supabase session pooler (port 5432) when the dev server and test scripts open connections at the same time. Before production, the team should review the connection setup: the transaction pooler (port 6543 with `pgbouncer=true`) for `DATABASE_URL`, `connection_limit` / `pool_timeout`, and a single shared `PrismaClient`.
 - A worker opening another employee's profile *page* gets the "Employee not found" page with HTTP 200, because of streaming (`loading.tsx`). No data is exposed, and the API returns 403.
 - Different button styles on `/team` (dark) and `/employees` (green).
 - Not tested on a real phone or inside the Telegram Mini App.

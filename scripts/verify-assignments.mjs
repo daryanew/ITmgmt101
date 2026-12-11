@@ -439,6 +439,85 @@ if (baseUrl) {
       if (back.status !== 200) check(`race ${round}: reactivation`, false, `status ${back.status}`);
     }
 
+    // ------------------------------------------------ Concurrent profile update + deactivation (+ assignment creation)
+    // Uses a fresh test worker D. Its cuid is newer (larger) than the managers' IDs,
+    // which is the lock order in which a profile edit and a deactivation could
+    // deadlock if they took their row locks in different orders.
+    const regD = await register("/api/employees", { displayName: `Verify Worker D ${runTag}`, telegramId: testTelegramId(4) }, m1.cookie);
+    const userD = regD.json?.employee?.id;
+    check("profile race setup: worker D registered", regD.status === 201);
+    // The deadlock-prone order needs D's ID to sort after manager-01's ID (the edit's actor).
+    const [idOrder] = await prisma.$queryRaw`SELECT (${userD}::text > ${m1.user.id}::text) AS "dAfterActor"`;
+    check("profile race setup: worker D sorts after manager-01 (deadlock-prone lock order)", idOrder?.dAfterActor === true);
+    const RACE_ROUNDS = 10;
+    const raceStatuses = { twoWay: [], threeWay: [] };
+    let profileUpdates = 0;
+    let deactivations = 0;
+    let overlappingRounds = 0;
+    // Runs the requests at the same time and records whether their lifetimes overlapped.
+    const race = async (calls) => {
+      const spans = [];
+      const responses = await Promise.all(
+        calls.map(async (call) => {
+          const start = performance.now();
+          const response = await call();
+          spans.push({ start, end: performance.now() });
+          return response;
+        }),
+      );
+      const overlapped = Math.max(...spans.map((s) => s.start)) < Math.min(...spans.map((s) => s.end));
+      if (overlapped) overlappingRounds += 1;
+      return responses;
+    };
+    for (let round = 1; round <= RACE_ROUNDS; round++) {
+      // Two-way: manager-01 renames D while manager-02 deactivates D.
+      const [edit, off] = await race([
+        () => send("PATCH", `/api/employees/${userD}`, { displayName: `Verify Worker D ${runTag} r${round}a` }, m1.cookie),
+        () => send("PATCH", `/api/team/${userD}`, { isActive: false }, m2.cookie),
+      ]);
+      raceStatuses.twoWay.push(`${edit.status}/${off.status}`);
+      if (edit.status === 200) profileUpdates += 1;
+      if (off.status === 200) deactivations += 1;
+      const stateAfterTwo = await prisma.user.findUnique({ where: { id: userD }, select: { displayName: true, isActive: true } });
+      check(
+        `profile race ${round} (edit + deactivate): both 200, both applied`,
+        edit.status === 200 && off.status === 200 && stateAfterTwo?.displayName === `Verify Worker D ${runTag} r${round}a` && stateAfterTwo?.isActive === false,
+        `edit ${edit.status}, deactivate ${off.status}`,
+      );
+      const on = await send("PATCH", `/api/team/${userD}`, { isActive: true }, m2.cookie);
+      if (on.status !== 200) check(`profile race ${round}: reactivation`, false, `status ${on.status}`);
+
+      // Three-way: rename + deactivate + create an assignment for D at the same time.
+      const [edit3, off3, create3] = await race([
+        () => send("PATCH", `/api/employees/${userD}`, { displayName: `Verify Worker D ${runTag} r${round}b` }, m1.cookie),
+        () => send("POST", `/api/employees/${userD}/status`, { isActive: false }, m2.cookie),
+        () => createAssignment({ title: `${titlePrefix} profile race ${round}`, assigneeId: userD }, m1.cookie),
+      ]);
+      raceStatuses.threeWay.push(`${edit3.status}/${off3.status}/${create3.status}`);
+      if (edit3.status === 200) profileUpdates += 1;
+      if (off3.status === 200) deactivations += 1;
+      check(
+        `profile race ${round} (edit + deactivate + create): no server error`,
+        edit3.status === 200 && off3.status === 200 && (create3.status === 201 || create3.status === 400),
+        `edit ${edit3.status}, deactivate ${off3.status}, create ${create3.status}`,
+      );
+      const on3 = await send("PATCH", `/api/team/${userD}`, { isActive: true }, m2.cookie);
+      if (on3.status !== 200) check(`profile race ${round}: reactivation (3-way)`, false, `status ${on3.status}`);
+    }
+    const dAudit = await prisma.auditEvent.groupBy({ by: ["action"], where: { entityId: userD }, _count: { _all: true } });
+    const dCount = (action) => dAudit.find((g) => g.action === action)?._count._all ?? 0;
+    check(
+      "profile race: one audit record per successful edit and deactivation",
+      dCount("employee.profile.update") === profileUpdates && dCount("employee.deactivate") === deactivations,
+      `edits ${profileUpdates}/${dCount("employee.profile.update")}, deactivations ${deactivations}/${dCount("employee.deactivate")}`,
+    );
+    check(
+      "profile race: the concurrent requests overlapped in time in every round",
+      overlappingRounds === RACE_ROUNDS * 2,
+      `${overlappingRounds} of ${RACE_ROUNDS * 2} rounds overlapped`,
+    );
+    console.log(`[verify-assignments] profile race status codes: 2-way ${raceStatuses.twoWay.join(" ")}; 3-way ${raceStatuses.threeWay.join(" ")}`);
+
     // ------------------------------------------------ Sessions and status rules (demo worker-04)
     const off4 = await send("PATCH", `/api/team/${w4.user.id}`, { isActive: false }, m2.cookie);
     check("session: /api/team/[id] deactivation -> 200", off4.status === 200, `status ${off4.status}`);

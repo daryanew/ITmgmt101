@@ -118,6 +118,17 @@ export async function updateEmployeeProfile(
   if (!hasPermission(actor.role, "employees.manage")) forbidden();
 
   return prisma.$transaction(async (tx) => {
+    // Lock the target and the actor rows in ID order before any write touches
+    // them. This is the same global lock order (User rows, ascending ID) that
+    // setEmployeeActive and createAssignment use. Without it, the displayName
+    // update locked the target first and the audit foreign key locked the actor
+    // later, which deadlocked with a concurrent deactivation (40P01).
+    await tx.$queryRaw`
+      SELECT id FROM "User"
+       WHERE id = ${userId} OR id = ${actor.id}
+       ORDER BY id
+         FOR UPDATE`;
+
     const target = await tx.user.findUnique({ where: { id: userId }, select: EMPLOYEE_SELECT });
     if (!target) throw new EmployeeOperationError(404, "Employee not found.");
     if (!canAccessRecord(actor, "employeeProfile", "manage", target.id)) forbidden();
@@ -189,7 +200,9 @@ export async function setEmployeeActive(
   }
 
   return prisma.$transaction(async (tx) => {
-    // Lock every active manager plus the target and the actor, in a stable order.
+    // Lock every active manager plus the target and the actor, in a stable order
+    // (ascending ID). updateEmployeeProfile and createAssignment lock User rows
+    // in the same order; keep all three consistent to avoid deadlocks.
     await tx.$queryRaw`
       SELECT id FROM "User"
        WHERE (role = 'MANAGER' AND "isActive" = true) OR id = ${userId} OR id = ${actor.id}

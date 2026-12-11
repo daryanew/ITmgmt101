@@ -225,6 +225,16 @@ check("registerEmployee: requires users.manage", /hasPermission\(actor\.role, "u
 check("registerEmployee: always creates WORKER", /role: "WORKER"/.test(registerBody) && !/role: input/.test(registerBody));
 check("registerEmployee: audit in the same transaction", /\$transaction\(async \(tx\)/.test(registerBody) && /recordAudit\(tx, actor/.test(registerBody));
 check("registerEmployee: Telegram ID not in audit metadata", !/metadata:[^}]*telegramId/.test(registerBody));
+// Lock ordering: every operation that writes or references User rows locks them first, in ascending ID order.
+const profileUpdateBody = employeeService.slice(employeeService.indexOf("export async function updateEmployeeProfile"), employeeService.indexOf("export async function setEmployeeActive"));
+const setActiveBody = employeeService.slice(employeeService.indexOf("export async function setEmployeeActive"), employeeService.indexOf("export async function registerEmployee"));
+const profileLock = profileUpdateBody.search(/ORDER BY id\s+FOR UPDATE/);
+const firstProfileWrite = Math.min(...["tx.user.update", "tx.employeeProfile.upsert", "recordAudit(tx"].map((s) => profileUpdateBody.indexOf(s)).filter((i) => i >= 0));
+check(
+  "updateEmployeeProfile: target and actor locked together in ID order before the first write",
+  /id = \$\{userId\} OR id = \$\{actor\.id\}/.test(profileUpdateBody) && profileLock >= 0 && profileLock < firstProfileWrite,
+);
+check("setEmployeeActive: User rows locked in ID order before any write", /ORDER BY id\s+FOR UPDATE/.test(setActiveBody) && setActiveBody.search(/ORDER BY id\s+FOR UPDATE/) < setActiveBody.indexOf("tx.user.update"));
 check("setEmployeeActive never touches assignments", !/assignment\./.test(employeeService.slice(employeeService.indexOf("export async function setEmployeeActive"))));
 
 // ============================================================== B. HTTP checks
