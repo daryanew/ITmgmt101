@@ -1,8 +1,8 @@
 // Automated checks for Employee Management.
 //
 //  A. Unit checks (no server, no database): input allowlists and validation,
-//     DTO privacy (no telegramId; managerNotes only for managers), and a static
-//     check that Telegram sign-in never writes to the User table.
+//     DTO privacy (no telegramId; managerNotes only for managers), and checks
+//     that Telegram sign-in writes nothing to User except a verified username.
 //  B. HTTP checks (only with --url): uses development sign-in against a running
 //     `npm run dev:local` server and the DEVELOPMENT database. These checks
 //     WRITE to the dev database (profile edits, status changes, sessions,
@@ -43,8 +43,12 @@ const {
   LIMITS,
   parseEmployeeRegistration,
   maskTelegramId,
+  usernameSearchTerm,
 } = await import("../src/lib/employees/validation.ts");
 const { toEmployeeDto } = await import("../src/lib/employees/dto.ts");
+const { readUsernameClaim, usernameUpdate, syncTelegramUsername } = await import("../src/lib/auth/telegram-username.ts");
+const { verifyTelegramInitData } = await import("../src/lib/auth/telegram.ts");
+const { createHmac } = await import("node:crypto");
 
 const results = [];
 function check(name, condition, detail = "") {
@@ -161,20 +165,116 @@ check("DTO: telegramId never included", !("telegramId" in workerView) && !("tele
 const noProfile = toEmployeeDto({ ...source, employeeProfile: null }, { includeManagerNotes: true });
 check("DTO: missing profile gives empty fields", noProfile.hasProfile === false && noProfile.jobTitle === null && noProfile.specializations.length === 0);
 
-// --- Telegram sign-in never writes to User (displayName contract)
+// --- Telegram sign-in: no direct User writes; only a verified username is synchronised
 const telegramRoute = readFileSync(new URL("../src/app/api/auth/telegram/route.ts", import.meta.url), "utf8");
-check(
-  "Telegram sign-in does not write to User",
-  !/prisma\.user\.(update|updateMany|upsert|create|createMany|delete|deleteMany)\b/.test(telegramRoute),
-);
-check("Telegram sign-in only reads User by telegramId", /prisma\.user\.findUnique\(/.test(telegramRoute));
-// Browser Telegram sign-in (OIDC callback, merged from main) follows the same contract.
 const oidcCallback = readFileSync(new URL("../src/app/api/auth/telegram/callback/route.ts", import.meta.url), "utf8");
+for (const [name, text, verifyCall] of [
+  ["Telegram sign-in (Mini App)", telegramRoute, "verifyTelegramInitData("],
+  ["Telegram browser sign-in (OIDC callback)", oidcCallback, "verifyTelegramIdToken("],
+]) {
+  check(`${name}: no direct writes to User`, !/prisma\.user\.(update|updateMany|upsert|create|createMany|delete|deleteMany)\b/.test(text));
+  check(`${name}: reads User by telegramId`, /prisma\.user\.findUnique\(\{\s*where: \{ telegramId: identity\.id \}/.test(text));
+  const sync = text.indexOf("syncTelegramUsername(prisma, user, identity.username)");
+  check(`${name}: syncs username exactly once`, sync >= 0 && text.indexOf("syncTelegramUsername(") === text.lastIndexOf("syncTelegramUsername("));
+  check(`${name}: sync runs after identity verification`, text.indexOf(verifyCall) >= 0 && text.indexOf(verifyCall) < sync);
+  check(`${name}: sync runs after the active-account check`, text.indexOf("!user.isActive") >= 0 && text.indexOf("!user.isActive") < sync);
+}
+const usernameModule = readFileSync(new URL("../src/lib/auth/telegram-username.ts", import.meta.url), "utf8");
 check(
-  "Telegram browser sign-in (OIDC callback) does not write to User",
-  !/prisma\.user\.(update|updateMany|upsert|create|createMany|delete|deleteMany)\b/.test(oidcCallback),
+  "username sync: the only write is user.update with data { username }",
+  (usernameModule.match(/db\.user\.\w+\(/g) ?? []).join() === "db.user.update(" &&
+    usernameModule.includes("db.user.update({ where: { id: user.id }, data: { username: update.username } })"),
 );
-check("Telegram browser sign-in only reads User by telegramId", /prisma\.user\.findUnique\(/.test(oidcCallback));
+const logCalls = usernameModule.match(/console\.\w+\([^;]*;/g) ?? [];
+check(
+  "username sync: log line interpolates only the error code",
+  logCalls.length === 1 && (logCalls[0].match(/\$\{[^}]*\}/g) ?? []).join() === "${code}",
+);
+const oidcModule = readFileSync(new URL("../src/lib/auth/telegram-oidc.ts", import.meta.url), "utf8");
+check("OIDC identity: username comes from the verified preferred_username claim", /readUsernameClaim\(payload, "preferred_username"\)/.test(oidcModule));
+
+// readUsernameClaim: absent / null / empty / malformed claims are "unknown"
+check("claim: valid username", readUsernameClaim({ username: "Aziza_K" }, "username") === "Aziza_K");
+check("claim: leading @ removed", readUsernameClaim({ username: "@aziza_k" }, "username") === "aziza_k");
+check("claim: absent -> unknown", readUsernameClaim({}, "username") === undefined);
+for (const [label, value] of [["null", null], ["empty", ""], ["blank", "   "], ["too short", "abc"], ["too long", "a".repeat(33)], ["starts with digit", "1abcd"], ["spaces", "ab cd"], ["number", 12345], ["object", {}], ["injection", "x'; DROP"]]) {
+  check(`claim: ${label} -> unknown`, readUsernameClaim({ username: value }, "username") === undefined);
+}
+check("claim: inherited property ignored", readUsernameClaim(Object.create({ username: "aziza_k" }), "username") === undefined);
+
+// usernameUpdate: set or change only; never erase
+check("update: set when none stored", JSON.stringify(usernameUpdate(null, "aziza_k")) === '{"username":"aziza_k"}');
+check("update: change when different", usernameUpdate("old_name", "new_name")?.username === "new_name");
+check("update: case change is applied", usernameUpdate("aziza_k", "Aziza_K")?.username === "Aziza_K");
+check("update: unchanged -> no write", usernameUpdate("aziza_k", "aziza_k") === null);
+check("update: unknown claim keeps stored username", usernameUpdate("aziza_k", undefined) === null);
+check("update: unknown claim and none stored -> no write", usernameUpdate(null, undefined) === null);
+
+// syncTelegramUsername with a recording fake client
+{
+  const calls = [];
+  const fakeDb = { user: { update: async (args) => { calls.push(args); return {}; } } };
+  const wrote = await syncTelegramUsername(fakeDb, { id: "u1", username: null }, "aziza_k");
+  check("sync: writes when needed", wrote === true && calls.length === 1);
+  check("sync: writes only the username field", calls.length === 1 && JSON.stringify(calls[0]) === '{"where":{"id":"u1"},"data":{"username":"aziza_k"}}');
+  calls.length = 0;
+  await syncTelegramUsername(fakeDb, { id: "u1", username: "aziza_k" }, "aziza_k");
+  await syncTelegramUsername(fakeDb, { id: "u1", username: "aziza_k" }, undefined);
+  check("sync: no write when unchanged or unknown", calls.length === 0);
+
+  const logged = [];
+  const originalError = console.error;
+  console.error = (...args) => logged.push(args.map(String).join(" "));
+  let threw = false;
+  let result;
+  try {
+    const failingDb = { user: { update: async () => { throw Object.assign(new Error("db down for 987654321 secret_name"), { code: "P1001" }); } } };
+    result = await syncTelegramUsername(failingDb, { id: "u1", username: null }, "secret_name");
+  } catch {
+    threw = true;
+  } finally {
+    console.error = originalError;
+  }
+  check("sync: failure does not throw (sign-in continues)", !threw && result === false);
+  check("sync: failure is logged with the error code only", logged.length === 1 && logged[0].includes("P1001") && !logged[0].includes("secret_name") && !logged[0].includes("987654321") && !logged[0].includes("u1"));
+}
+
+// Verified Mini App initData end to end (signed with a test bot token, no network)
+{
+  const botToken = "123456:TEST-ONLY-TOKEN";
+  const signInitData = (user) => {
+    const params = new URLSearchParams({ auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify(user) });
+    const dataCheckString = [...params.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => `${k}=${v}`).join("\n");
+    const secret = createHmac("sha256", "WebAppData").update(botToken).digest();
+    params.set("hash", createHmac("sha256", secret).update(dataCheckString).digest("hex"));
+    return params.toString();
+  };
+  const base = { id: 987654321, first_name: "Test" };
+  check("initData: verified username is read", verifyTelegramInitData(signInitData({ ...base, username: "aziza_k" }), botToken).username === "aziza_k");
+  check("initData: omitted username -> unknown", verifyTelegramInitData(signInitData(base), botToken).username === undefined);
+  check("initData: null username -> unknown", verifyTelegramInitData(signInitData({ ...base, username: null }), botToken).username === undefined);
+  check("initData: malformed username -> unknown", verifyTelegramInitData(signInitData({ ...base, username: "bad name!" }), botToken).username === undefined);
+  const tampered = signInitData({ ...base, username: "aziza_k" }).replace("aziza_k", "evil_user");
+  let rejected = false;
+  try {
+    verifyTelegramInitData(tampered, botToken);
+  } catch {
+    rejected = true;
+  }
+  check("initData: tampered username is rejected (only verified data is used)", rejected);
+}
+
+// Profile label: linked accounts without a username are not shown as "Not linked"
+const profileView = readFileSync(new URL("../src/components/employees/employee-profile.tsx", import.meta.url), "utf8");
+check("profile label: no 'Not linked' text", !profileView.includes("Not linked"));
+check("profile label: shows @username or 'Linked (no public username)'", profileView.includes("`@${employee.username}`") && profileView.includes("Linked (no public username)"));
+check("profile label: never renders a Telegram ID from the employee DTO", !/employee\.telegramId/.test(profileView));
+
+// Directory search by username: with or without "@"
+check("username search: plain term", usernameSearchTerm("aziza") === "aziza");
+check("username search: leading @ removed", usernameSearchTerm("@Aziza_K") === "Aziza_K");
+check("username search: lone @ does not search usernames", usernameSearchTerm("@") === null);
+check("username search: case-insensitive query", /username: \{ contains: usernameTerm, mode: "insensitive"/.test(readFileSync(new URL("../src/lib/employees/service.ts", import.meta.url), "utf8")));
 
 // --- Employee registration (POST /api/employees and POST /api/team)
 const registration = parseEmployeeRegistration({ displayName: "  New Worker  ", telegramId: " 123456789 " });
@@ -329,6 +429,10 @@ if (baseUrl) {
     check("http: role filter", workersOnly.status === 200 && workersOnly.json.items.every((e) => e.role === "WORKER"));
     const search = await get(`/api/employees?q=${encodeURIComponent("kamola")}&status=all`, m1.cookie);
     check("http: search by name", search.status === 200 && search.json.items.some((e) => e.id === w7.user.id));
+    for (const term of ["dev_worker_07", "@dev_worker_07", "@DEV_Worker_07"]) {
+      const byUsername = await get(`/api/employees?q=${encodeURIComponent(term)}&status=all`, m1.cookie);
+      check(`http: search by username "${term}"`, byUsername.status === 200 && byUsername.json.items.some((e) => e.id === w7.user.id && e.username === "dev_worker_07"), `status ${byUsername.status}`);
+    }
     check("http: unknown filter -> 400", (await get("/api/employees?telegramId=1", m1.cookie)).status === 400);
     const listM2 = await get("/api/employees?status=all", m2.cookie);
     check("http: second manager lists employees -> 200", listM2.status === 200 && listM2.json?.items?.length === list.json?.items?.length, `status ${listM2.status}`);

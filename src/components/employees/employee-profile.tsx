@@ -46,7 +46,8 @@ export function EmployeeProfileView({ employee, assignmentSummary, assignmentsHr
           </div>
           <div>
             <dt>Telegram</dt>
-            <dd>{employee.username ? `@${employee.username}` : <span className="muted-text">Not linked</span>}</dd>
+            {/* Every account is linked through its (never displayed) Telegram user ID; the username is optional. */}
+            <dd>{employee.username ? `@${employee.username}` : <span className="muted-text">Linked (no public username)</span>}</dd>
           </div>
           <div>
             <dt>Phone</dt>

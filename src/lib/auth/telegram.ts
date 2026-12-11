@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { readUsernameClaim } from "./telegram-username";
 
 const MAX_AUTH_AGE_SECONDS = 60 * 60 * 24;
 const MAX_FUTURE_SKEW_SECONDS = 60;
@@ -97,6 +98,6 @@ export function verifyTelegramInitData(
     id: telegramId,
     firstName: telegramUser.first_name,
     ...(typeof telegramUser.last_name === "string" && { lastName: telegramUser.last_name }),
-    ...(typeof telegramUser.username === "string" && { username: telegramUser.username }),
+    username: readUsernameClaim(telegramUser, "username"),
   };
 }

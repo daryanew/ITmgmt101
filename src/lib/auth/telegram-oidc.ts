@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { readUsernameClaim } from "./telegram-username";
 
 const TELEGRAM_ISSUER = "https://oauth.telegram.org";
 const TELEGRAM_JWKS = createRemoteJWKSet(
@@ -53,8 +54,6 @@ export async function verifyTelegramIdToken(
   return {
     id: telegramId,
     displayName,
-    ...(typeof payload.preferred_username === "string" && {
-      username: payload.preferred_username,
-    }),
+    username: readUsernameClaim(payload, "preferred_username"),
   };
 }

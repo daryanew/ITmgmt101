@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { createSession } from "@/lib/auth/session";
 import { verifyTelegramIdToken } from "@/lib/auth/telegram-oidc";
+import { syncTelegramUsername } from "@/lib/auth/telegram-username";
 import { prisma } from "@/lib/prisma";
 
 const STATE_COOKIE = "iosis_telegram_oauth_state";
@@ -138,6 +139,8 @@ export async function GET(request: NextRequest) {
   }
 
   await createSession(user.id);
+  // Verified identity + active account: refresh only the public username. Never blocks sign-in.
+  await syncTelegramUsername(prisma, user, identity.username);
   const destination = request.nextUrl.clone();
   destination.pathname = "/";
   destination.search = "";
