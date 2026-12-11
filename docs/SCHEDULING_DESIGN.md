@@ -1,0 +1,1066 @@
+# Scheduling Design — Event-Based Assignment (Phase 2) and Workload (Phase 3)
+
+Owner: Member 2 (Employee Assignment & Workload Management).
+Status: **design approved; Stage 0 (this document) and Stage 1 (pure logic) implemented.**
+
+> **NOT APPLIED.** Every Prisma model, enum, SQL constraint and index in this document is a
+> design proposal only. `prisma/schema.prisma` and all databases are unchanged. Applying
+> anything here requires a separate Stage 2 approval and team coordination.
+
+Related: [ROLES_AND_PERMISSIONS.md](ROLES_AND_PERMISSIONS.md),
+[EMPLOYEE_MANAGEMENT.md](EMPLOYEE_MANAGEMENT.md), [TEAM_INTEGRATION_PHASE1.md](TEAM_INTEGRATION_PHASE1.md).
+
+---
+
+## 1. Approved decisions
+
+| # | Decision |
+|---|---|
+| D1 | Build the Shift layer now; integrate with the Event module (owned by another team member) later. No duplicate Event/Order module. **No `eventId` column or API field until the Event model exists** — arbitrary, unvalidated Event IDs are never accepted. Standalone shifts work without an Event. |
+| D2 | Business time zone **Asia/Tashkent (UTC+5)** for scheduling, calendar dates, reporting periods, input interpretation, workload, late withdrawal and conflict detection. New timestamps use PostgreSQL `timestamptz`. Never the browser's time zone. Weeks start on Monday. Legacy `dueAt` behaviour is unchanged. |
+| D3 | Event → Shift → Assignment. An Event has many Shifts; a Shift has many Assignments; an Assignment belongs to one employee. Legacy assignments without a shift are preserved. A Shift is a time-boxed block of operational work (setup, operation, dismantling, transport-only, other). |
+| D4 | A structured decline reason is mandatory (`SCHEDULE_CONFLICT`, `ILLNESS`, `PERSONAL`, `LACKS_SKILL`, `TRAVEL`, `OTHER`). A comment is mandatory only for `OTHER`. Employees are never asked for diagnoses or sensitive personal details. Validated identically in UI, API, service and database. |
+| D5 | Managers may record an employee's verbal acceptance or decline. Stored with `responseSource = MANAGER_ON_BEHALF`, the real responding actor and timestamp; never shown as if the employee submitted it. Same lifecycle, scheduling and validation rules apply. |
+| D6 | Team Lead is an assignment-level operational designation only: no new role, no extra permissions, the lead remains a WORKER. At most one active lead per shift; the shift shows "Team Lead required" when the lead declines, is cancelled or reassigned. |
+| D7 | Complexity `LOW` / `MEDIUM` / `HIGH` is descriptive only (§12.3). No weights, no weighted workload, never a performance score. Shown separately from hours. |
+| D8 | Shifts longer than 24 hours produce a warning that requires an explicit, audited manager acknowledgement. No hard limit; overnight and multi-day work is supported; long work is never truncated or split. |
+| D9 | Worker deactivation is blocked while unresolved assignments remain (§10). Nothing is cancelled automatically. Existing session revocation, self-deactivation protection and last-manager protection stay. |
+| D10 | A material change of an accepted future assignment's effective interval resets the response to PENDING (reconfirmation), with the previous response kept in audit history. Non-material changes (title, description) never reset. Completed and in-progress work is never changed silently (§8). |
+| D11 | Withdrawal (ACCEPTED → DECLINED) less than 12 hours before the effective start (travel included) is *late*. Exactly 12 hours is not late. Informational and audit only: no penalties, no salary effect, no scores, never a negative recommendation factor. Distinct from an initial decline. |
+| D12 | Employees declare unavailability (time off). No "confirmed available" windows in the MVP. Availability states: `UNAVAILABLE`, `BUSY_CONFIRMED`, `BUSY_TENTATIVE`, `PRESUMED_FREE` (= nothing conflicting recorded, *not* a confirmation). |
+| D13 | Transport time is attached to the individual assignment: `travelBeforeMinutes`, `travelAfterMinutes` (default 0, non-negative integers). Effective start = planned start − travel before; effective end = planned end + travel after. Used everywhere (§9). |
+| D14 | Workload comparison: raw planned hours, team median, relative rank, confirmed vs tentative, complexity shown separately. No fixed thresholds, no 40-hour week, no labels such as "lazy" or "overloaded". |
+| D15 | Keep the plain Node verify-script convention; no new test framework. |
+
+### 1.1 Decisions N1–N11 (final review)
+
+| # | Decision |
+|---|---|
+| N1 | **Approved.** Individual timing is stored as **relative offsets** to the shift (`startOffsetMinutes`, `endOffsetMinutes`), not fixed appointment times. The resulting planned and effective intervals are validated. |
+| N2 | **Modified.** Travel minutes are non-negative integers. More than 1440 minutes on one side produces an overridable `LONG_TRAVEL` warning, not a business limit. Separate **technical** limits (§9.2) only prevent overflow and out-of-range dates. |
+| N3 | **Approved.** Workers see only display name, Team Lead designation and assigned duty of their crew. |
+| N4 | **Approved.** Reopening a completed legacy assignment is rejected when the assignee is inactive. All other legacy behaviour is preserved. |
+| N5 | **Modified.** Deactivation blockers are all unresolved assignments regardless of time — future, ongoing and overdue (§10). |
+| N6 | **Provisionally approved for the personal development database only:** option A, reviewed version-controlled SQL migrations with `schema.prisma` kept in sync (§4.4). This is **not** a change of the team's migration tooling. |
+| N7 | **Provisionally approved.** Configurable 14-day recommendation comparison window (§13). |
+| N8 | **Modified.** Workers see only that a warning was explicitly acknowledged by a manager, plus the warning type. Manager comments stay internal. A separate sanitized employee-facing explanation would need approval. |
+| N9 | **Approved with conditions.** A manager may complete an ACCEPTED scheduled assignment directly (TODO → DONE) with a mandatory reason and a dedicated audit record (`assignment.manager_complete`). No actual hours or employee confirmation are invented. |
+| N10 | **Approved with conditions.** Acceptance is allowed after the effective start and strictly before the effective end, while the assignment is TODO. It is marked as a *late acceptance* (informational), keeps the real response timestamp and does not set IN_PROGRESS. |
+| N11 | **Approved with conditions.** Scheduled IN_PROGRESS → TODO is an explicit correction with a mandatory reason and audit record (`assignment.progress_correction`). The acceptance is not reset. |
+
+---
+
+## 2. Conceptual architecture
+
+```
+Event (Event module, future)                  — client, venue, event dates, event status
+ └─ Shift (Member 2)                          — time-boxed operational block, complexity, headcount
+     ├─ ShiftRequirement                      — required specialization × quantity
+     └─ Assignment                            — one employee on one shift (response + progress)
+          ├─ SchedulingOverride (append-only) — structured manager decision for one warning
+          └─ (AuditEvent)                     — every change, same transaction
+EmployeeUnavailability                        — employee-declared time off
+```
+
+- **Legacy assignments** (`shiftId IS NULL`) keep today's behaviour: no response, `dueAt`, TODO/IN_PROGRESS/DONE (+ CANCELLED).
+- **Workload and availability are computed** from assignment intervals and unavailability; totals are never stored.
+- **Pure core (Stage 1)** — the single source of rules for later services, API routes and UI:
+
+| Module | Responsibility |
+|---|---|
+| `src/lib/time/business-time.ts` | Asia/Tashkent parsing/formatting, day/week/month periods, recommendation window, supported range |
+| `src/lib/time/intervals.ts` | Half-open interval algebra (overlap, clip, union, subtract, multi-coverage) |
+| `src/lib/scheduling/types.ts` | Domain literals identical to the proposed Prisma enums; complexity definitions |
+| `src/lib/scheduling/effective-time.ts` | Planned/effective intervals, travel validation, offsets, long-duration/long-travel, withdrawal and acceptance timing |
+| `src/lib/scheduling/assignment-facts.ts` | Shared eligibility and explicit travel-coverage rules |
+| `src/lib/scheduling/conflicts.ts` | Warning detection with canonical facts; override evaluation |
+| `src/lib/assignments/lifecycle.ts` | Valid combinations, response/progress transitions, decline input, schedule-change classification, reschedule preview, deactivation blockers |
+| `src/lib/workload/calculate.ts` | Workload metrics, median, ranking |
+
+---
+
+## 3. Proposed Prisma schema (NOT APPLIED)
+
+```prisma
+enum AssignmentStatus   { TODO IN_PROGRESS DONE CANCELLED }        // + CANCELLED (additive)
+enum AssignmentResponse { NOT_REQUIRED PENDING ACCEPTED DECLINED }
+enum ResponseSource     { EMPLOYEE MANAGER_ON_BEHALF }
+enum DeclineReason      { SCHEDULE_CONFLICT ILLNESS PERSONAL LACKS_SKILL TRAVEL OTHER }
+enum ShiftKind          { SETUP OPERATION DISMANTLE TRANSPORT OTHER }
+enum ShiftStatus        { PLANNED CANCELLED }
+enum Complexity         { LOW MEDIUM HIGH }
+enum TimingMode         { INHERIT OFFSET }
+enum SchedulingWarning  { OVERLAP UNAVAILABLE SPECIALIZATION_MISMATCH LONG_DURATION LONG_TRAVEL TRAVEL_DUPLICATES_TRANSPORT TRAVEL_COVER_INVALID }
+enum UnavailabilityReason { TIME_OFF SICK OTHER_WORK OTHER }
+
+model Shift {
+  id                     String      @id @default(cuid())
+  // eventId added only together with the Event FK (D1)
+  title                  String
+  locationLabel          String?
+  kind                   ShiftKind   @default(OPERATION)
+  status                 ShiftStatus @default(PLANNED)
+  startsAt               DateTime    @db.Timestamptz(3)
+  endsAt                 DateTime    @db.Timestamptz(3)
+  complexity             Complexity  @default(MEDIUM)
+  headcount              Int?
+  notes                  String?
+  longDurationAckReason  String?     // D8 acknowledgement, bound to the exact interval below
+  longDurationAckById    String?
+  longDurationAckAt      DateTime?   @db.Timestamptz(3)
+  longDurationAckStartsAt DateTime?  @db.Timestamptz(3)
+  longDurationAckEndsAt  DateTime?   @db.Timestamptz(3)
+  cancelledAt            DateTime?   @db.Timestamptz(3)
+  cancelledById          String?
+  cancelReason           String?
+  version                Int         @default(0)
+  createdById            String
+  createdAt              DateTime    @default(now())
+  updatedAt              DateTime    @updatedAt
+  requirements           ShiftRequirement[]
+  assignments            Assignment[]
+  @@index([startsAt])
+  @@index([status, startsAt])
+}
+
+model ShiftRequirement {
+  id             String @id @default(cuid())
+  shiftId        String
+  specialization String // EmployeeProfile specialization code
+  quantity       Int
+  shift          Shift  @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  assignments    Assignment[]
+  @@unique([shiftId, specialization])
+}
+
+model Assignment {
+  // --- existing fields unchanged: id, title, description, status, dueAt, assigneeId, createdById, timestamps
+  shiftId                 String?
+  timingMode              TimingMode @default(INHERIT)
+  startOffsetMinutes      Int        @default(0)
+  endOffsetMinutes        Int        @default(0)
+  plannedStartAt          DateTime?  @db.Timestamptz(3) // materialized from shift + offsets
+  plannedEndAt            DateTime?  @db.Timestamptz(3)
+  travelBeforeMinutes     Int        @default(0)
+  travelAfterMinutes      Int        @default(0)
+  travelBeforeCoveredById String?    // explicit duplicate-journey link to a TRANSPORT assignment (§9.3)
+  travelAfterCoveredById  String?
+  dutySpecialization      String?    // composite FK (shiftId, dutySpecialization) -> ShiftRequirement
+  isTeamLead              Boolean    @default(false)
+  responseStatus          AssignmentResponse @default(NOT_REQUIRED) // legacy rows need no backfill
+  responseSource          ResponseSource?
+  respondedAt             DateTime?  @db.Timestamptz(3)
+  respondedById           String?
+  lateAcceptance          Boolean    @default(false)
+  declineReasonCode       DeclineReason?
+  declineComment          String?
+  lateWithdrawal          Boolean    @default(false)
+  cancelledAt             DateTime?  @db.Timestamptz(3)
+  cancelledById           String?
+  cancelReason            String?
+  replacesAssignmentId    String?    @unique // reassignment chain; assignee is never rewritten
+  version                 Int        @default(0)
+  @@index([assigneeId, plannedStartAt])
+  @@index([shiftId])
+  @@index([responseStatus, plannedStartAt])
+}
+
+model SchedulingOverride {            // append-only, never updated
+  id                      String            @id @default(cuid())
+  assignmentId            String
+  warningType             SchedulingWarning
+  relatedAssignmentId     String?
+  relatedUnavailabilityId String?
+  factsFingerprint        String            // canonical facts of the warning (§7.3)
+  reason                  String            // internal manager reason (not shown to other workers, N8)
+  createdById             String
+  createdAt               DateTime          @default(now())
+  @@index([assignmentId])
+}
+
+model EmployeeUnavailability {
+  id          String               @id @default(cuid())
+  userId      String
+  startsAt    DateTime             @db.Timestamptz(3)
+  endsAt      DateTime             @db.Timestamptz(3)
+  reason      UnavailabilityReason
+  note        String?              // owner and managers only
+  createdById String
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+  @@index([userId, startsAt])
+}
+```
+
+All actor columns (`createdById`, `respondedById`, `cancelledById`, `longDurationAckById`) reference `User`
+with `onDelete: Restrict`; `replacesAssignmentId`, the cover links and override references are FKs with
+`onDelete: Restrict`. Existing rows are preserved: every change is additive (new tables, nullable columns,
+columns with defaults, one enum value).
+
+---
+
+## 4. Proposed database constraints (NOT APPLIED)
+
+### 4.1 NULL-safe CHECK constraints
+
+A PostgreSQL CHECK passes when its expression is NULL. Every rule therefore uses `IS NOT NULL`,
+`IS DISTINCT FROM`, boolean equality of `IS NULL` tests, and `~ '[^[:space:]]'` (contains a
+non-whitespace character) instead of `<> ''`.
+
+Example of the trap avoided: `CHECK (status <> 'CANCELLED' OR "cancelReason" ~ '[^[:space:]]')`
+**passes** for a cancelled row with a NULL reason (`FALSE OR NULL` = NULL). The correct form is
+`CHECK (status <> 'CANCELLED' OR ("cancelReason" IS NOT NULL AND "cancelReason" ~ '[^[:space:]]'))`.
+
+**Assignment**
+
+```sql
+-- kind consistency
+CHECK (("shiftId" IS NULL) = ("plannedStartAt" IS NULL))
+CHECK (("plannedStartAt" IS NULL) = ("plannedEndAt" IS NULL))
+CHECK ("plannedStartAt" IS NULL OR "plannedEndAt" > "plannedStartAt")
+CHECK (NOT "isTeamLead" OR "shiftId" IS NOT NULL)
+CHECK ("dutySpecialization" IS NULL OR "shiftId" IS NOT NULL)   -- composite FK is MATCH SIMPLE and skips NULLs
+CHECK ("shiftId" IS NOT NULL OR ("travelBeforeMinutes" = 0 AND "travelAfterMinutes" = 0
+       AND "travelBeforeCoveredById" IS NULL AND "travelAfterCoveredById" IS NULL))
+-- response x progress combinations (§5)
+CHECK (
+  ("shiftId" IS NULL AND "responseStatus" = 'NOT_REQUIRED')
+  OR ("shiftId" IS NOT NULL AND (
+        ("responseStatus" = 'PENDING'  AND status IN ('TODO','CANCELLED'))
+     OR ("responseStatus" = 'ACCEPTED')
+     OR ("responseStatus" = 'DECLINED' AND status = 'TODO')))
+)
+-- response metadata
+CHECK (("responseStatus" IN ('ACCEPTED','DECLINED')) = ("respondedAt" IS NOT NULL))
+CHECK (("respondedAt" IS NULL) = ("responseSource" IS NULL) AND ("respondedAt" IS NULL) = ("respondedById" IS NULL))
+CHECK (("responseStatus" = 'DECLINED') = ("declineReasonCode" IS NOT NULL))
+CHECK ("declineReasonCode" IS DISTINCT FROM 'OTHER'
+       OR ("declineComment" IS NOT NULL AND "declineComment" ~ '[^[:space:]]'))
+CHECK ("declineComment" IS NULL OR "declineReasonCode" IS NOT NULL)
+CHECK (NOT "lateWithdrawal" OR "responseStatus" = 'DECLINED')
+CHECK (NOT "lateAcceptance" OR "responseStatus" = 'ACCEPTED' OR status = 'CANCELLED')
+-- cancellation metadata
+CHECK ((status = 'CANCELLED') = ("cancelledAt" IS NOT NULL))
+CHECK ((status = 'CANCELLED') = ("cancelledById" IS NOT NULL))
+CHECK (status <> 'CANCELLED' OR ("cancelReason" IS NOT NULL AND "cancelReason" ~ '[^[:space:]]'))
+-- numbers (technical limits only, §9.2)
+CHECK ("travelBeforeMinutes" BETWEEN 0 AND 43200 AND "travelAfterMinutes" BETWEEN 0 AND 43200)
+CHECK ("startOffsetMinutes" BETWEEN -43200 AND 43200 AND "endOffsetMinutes" BETWEEN -43200 AND 43200)
+CHECK ("timingMode" = 'OFFSET' OR ("startOffsetMinutes" = 0 AND "endOffsetMinutes" = 0))
+CHECK (version >= 0)
+CHECK ("replacesAssignmentId" IS DISTINCT FROM id)
+```
+
+**Shift**: `"endsAt" > "startsAt"`; `headcount IS NULL OR headcount > 0`; `version >= 0`; cancellation
+metadata as for Assignment (`(status = 'CANCELLED') = ("cancelledAt" IS NOT NULL)`, non-blank reason);
+long-duration acknowledgement all-or-nothing (all five columns NULL, or all set with a non-blank reason and
+`"longDurationAckEndsAt" > "longDurationAckStartsAt"`).
+
+**ShiftRequirement**: `quantity > 0`; `specialization ~ '^[A-Z][A-Z_]{0,63}$'`.
+
+**EmployeeUnavailability**: `"endsAt" > "startsAt"`; `note IS NULL OR note ~ '[^[:space:]]'`.
+
+**SchedulingOverride**: `reason IS NOT NULL AND reason ~ '[^[:space:]]'`;
+`"factsFingerprint" ~ '[^[:space:]]'`;
+`("warningType" IN ('OVERLAP','TRAVEL_DUPLICATES_TRANSPORT')) = ("relatedAssignmentId" IS NOT NULL)`;
+`("warningType" = 'UNAVAILABLE') = ("relatedUnavailabilityId" IS NOT NULL)`;
+`"warningType" <> 'TRAVEL_COVER_INVALID'` (informational, never overridden).
+
+### 4.2 Partial unique indexes
+
+```sql
+-- one active assignment per employee per shift (DONE stays in: the same person is never added twice;
+-- DECLINED and CANCELLED rows are history and do not block a new invitation)
+CREATE UNIQUE INDEX "Assignment_active_shift_assignee"
+  ON "Assignment" ("shiftId", "assigneeId")
+  WHERE "shiftId" IS NOT NULL AND status <> 'CANCELLED' AND "responseStatus" IN ('PENDING','ACCEPTED');
+-- at most one active Team Lead per shift (completed leads keep the slot for history)
+CREATE UNIQUE INDEX "Assignment_active_team_lead"
+  ON "Assignment" ("shiftId")
+  WHERE "isTeamLead" AND status <> 'CANCELLED' AND "responseStatus" IN ('PENDING','ACCEPTED');
+```
+
+### 4.3 Rules enforced in the service (cross-table, under locks)
+
+- `headcount IS NULL OR headcount >= Σ ShiftRequirement.quantity` — hard validation error.
+- A cancelled shift contains no TODO/IN_PROGRESS assignments (shift cancellation cancels them in the same transaction).
+- Assignee is an active WORKER; a duty belongs to the same shift (also guaranteed by the composite FK).
+- Cover links (R1/R2, §9.3): only a scheduled non-TRANSPORT assignment with travel on that side may carry a
+  link, and only to an eligible TRANSPORT assignment of the same employee that overlaps the travel leg.
+
+**Cover-link integrity, split by layer (Stage 2 / Stage 3):**
+
+| Rule | Database (Stage 2) | Service under locks (Stage 3) | Pure code (Stage 1, done) |
+|---|---|---|---|
+| No self-reference | CHECK `"travelBeforeCoveredById" IS DISTINCT FROM id` (same for after) | — | `SELF_REFERENCE` |
+| Same employee | composite FK `("travelBeforeCoveredById", "assigneeId") → "Assignment"(id, "assigneeId")` (needs `UNIQUE (id, "assigneeId")`), ON DELETE RESTRICT; `assigneeId` is immutable | — | `CROSS_EMPLOYEE` / `TARGET_NOT_FOUND` |
+| Link only on a side with travel, only on scheduled rows | CHECK `"travelBeforeCoveredById" IS NULL OR ("travelBeforeMinutes" > 0 AND "shiftId" IS NOT NULL)` (same for after) | — | `NO_TRAVEL_LEG`, `SOURCE_NOT_SCHEDULED` |
+| Source is not TRANSPORT, target is TRANSPORT (prevents circular links) | not expressible as a CHECK (shift kind lives on `Shift`) | validated on every link write **and** on every shift-kind change of either side; rejected with 422 | `SOURCE_IS_TRANSPORT`, `TARGET_NOT_TRANSPORT` |
+| Target eligible and overlapping | state, not integrity (may change later) | link write requires it; later changes only produce `TRAVEL_COVER_INVALID` | `TARGET_INELIGIBLE`, `NO_OVERLAP` |
+
+The pure functions detect every case at read time as defence in depth, so a link that slipped through never
+removes time silently.
+
+### 4.4 Migration strategy (N6 — option A provisionally approved for the personal dev database only)
+
+The schema is currently applied with `prisma db push`; there is no `prisma/migrations` history. The CHECK
+constraints and partial unique indexes above are not modelled in `schema.prisma`. Whether Prisma 6.19 diffing
+proposes to drop such manually created objects must be **verified empirically on the personal dev database in
+Stage 2** (inspect `prisma migrate diff` output) — it is not assumed either way here.
+
+| Criterion | A. Versioned, reviewed SQL migrations + `schema.prisma` kept in sync | B. Baselined Prisma Migrate | C. `db push` + separate SQL scripts (today) |
+|---|---|---|---|
+| Existing production data | Preserved: additive SQL only, reviewed line by line | Preserved if the baseline is exact; a wrong baseline is dangerous | Preserved only if every push is reviewed; push can propose drops |
+| Compatibility with teammates | High: others can keep `db push` for their own models if they review `migrate diff` first | Low until everyone switches at once (shadow DB, `migrate deploy` in deployment) | High (current habit) |
+| CHECK constraints | Kept: they live in the SQL files; Prisma does not manage CHECKs | Kept in migration files | Kept, but must be re-applied/verified after pushes |
+| Partial unique indexes | Kept in SQL files; risk that a teammate's `db push` drops them → guarded by `verify-db-constraints` | Risk: a later `migrate dev` may generate `DROP INDEX` for unmodelled indexes, which must be removed from each generated migration by hand | Highest risk: every push may drop them |
+| RLS and privileges | Included in the same versioned files (`secure-*.sql`) | Included in migration files | Separate scripts, easy to forget |
+| Reproducibility | Good: ordered files + `prisma db execute` + verification queries | Best (`migrate deploy`) | Weak: final state depends on push order |
+| Migration history | In git (file names with sequence numbers) plus an optional applied-log table | `_prisma_migrations` table + git | None |
+| Rollback | Hand-written rollback files; **adding an enum value cannot be undone** without recreating the type; dropping new columns loses their data | Prisma has no automatic down migrations; same limits | Same limits, no record of what to roll back |
+| Deployment risk | Low, manual and reviewed; must be coordinated with the team leader for the shared DB | Medium during adoption; low afterwards | Medium–high on a shared DB |
+
+**Decision (provisional, personal development database only — not a team-wide decision):** option **A**.
+Stage 2 requirements that stay in force: additive changes only, reviewed SQL, explicit verification of the target
+database before anything is applied, preservation of existing data, CHECK and partial-index preservation, RLS and
+privilege verification, reproducible migration files and documented rollback limitations.
+Ordered, additive files such as `prisma/sql/scheduling/001_enums.sql`, `002_tables_columns.sql`,
+`003_constraints.sql`, `004_rls.sql`, each with a rollback file, generated as a starting point with
+`prisma migrate diff --from-schema-datasource … --to-schema-datamodel … --script`, reviewed, and applied with
+`prisma db execute --file`. Afterwards: `prisma migrate diff` must show no remaining structural difference except
+the known unmodelled objects; `verify-db-constraints` and `db:verify-security` must pass. This keeps option B open
+(the same files can become the first migrations after a baseline) and does not force teammates to change tools.
+
+Whichever option is chosen, a new `scripts/verify-db-constraints.mjs` (read-only) fails when any expected object is missing:
+
+```sql
+SELECT conname FROM pg_constraint WHERE contype = 'c' AND conrelid = '"Assignment"'::regclass ORDER BY 1;
+SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'Assignment' AND indexdef LIKE '%WHERE%';
+```
+
+`ALTER TYPE "AssignmentStatus" ADD VALUE 'CANCELLED'` must run outside the transaction that first uses it.
+Never use `--accept-data-loss` or `--force-reset`.
+
+---
+
+## 5. Valid response × progress combinations
+
+| Kind / response | TODO | IN_PROGRESS | DONE | CANCELLED |
+|---|---|---|---|---|
+| Legacy / NOT_REQUIRED | ✔ | ✔ | ✔ | ✔ |
+| Legacy / PENDING, ACCEPTED, DECLINED | ✘ | ✘ | ✘ | ✘ |
+| Scheduled / NOT_REQUIRED | ✘ | ✘ | ✘ | ✘ |
+| Scheduled / PENDING | ✔ | ✘ | ✘ | ✔ cancelled before a response |
+| Scheduled / ACCEPTED | ✔ | ✔ | ✔ | ✔ cancelled after acceptance (history kept) |
+| Scheduled / DECLINED | ✔ "declined, never started" | ✘ | ✘ | ✘ already inactive |
+
+Implemented by `isValidCombination` and mirrored by the CHECK in §4.1. Cancelling keeps the historical
+response (PENDING or ACCEPTED); a DECLINED row is never cancelled.
+
+## 6. Lifecycle transition matrix
+
+One shared policy (`src/lib/assignments/lifecycle.ts`). In Stage 3 the existing
+`PATCH /api/assignments/[id]` and all new endpoints call it, so old endpoints cannot bypass the scheduled rules.
+
+### 6.1 Response axis (scheduled only)
+
+| Transition | Actor | Conditions | Result |
+|---|---|---|---|
+| PENDING → ACCEPTED | assignee, or manager on behalf (D5) | status TODO; shift PLANNED; now < effective end; every acceptance-gating warning (§7) covered by a valid override | `lateAcceptance` when now ≥ effective start (N10) |
+| PENDING → DECLINED | assignee, or manager on behalf | status TODO; reason code; comment when OTHER | initial decline (never "late") |
+| ACCEPTED → DECLINED | assignee, or manager on behalf | status TODO; now < effective start; reason as above | withdrawal; `lateWithdrawal` when start − now < 12 h (D11) |
+| ACCEPTED → PENDING | system only | material schedule change of future work (§8) | reconfirmation |
+| DECLINED → anything | — | never (terminal for this record) | manager reassigns → new record |
+| NOT_REQUIRED → anything | — | legacy has no response | — |
+
+### 6.2 Progress axis
+
+| Transition | Legacy | Scheduled |
+|---|---|---|
+| TODO → IN_PROGRESS | assignee, manager | assignee, manager; requires ACCEPTED |
+| IN_PROGRESS → DONE | assignee, manager | assignee, manager; requires ACCEPTED |
+| IN_PROGRESS → TODO | assignee, manager (no reason) | assignee, manager; **reason**, audit `assignment.progress_correction`, acceptance kept (N11) |
+| TODO → DONE | manager | manager only; ACCEPTED; **reason**, audit `assignment.manager_complete` (N9) |
+| DONE → TODO / IN_PROGRESS | manager (existing reopen); **rejected if assignee inactive** (N4) | **forbidden** (any future reopen needs separate approval) |
+| TODO / IN_PROGRESS → CANCELLED | manager; reason | manager; reason; response PENDING or ACCEPTED |
+| DONE → CANCELLED | forbidden | forbidden |
+| CANCELLED → anything | forbidden (terminal) | forbidden (terminal) |
+
+### 6.3 Inactive assignee (R4)
+
+Both policies take a required `assigneeActive` input; a missing value is rejected (`ASSIGNEE_STATE_UNKNOWN`),
+never assumed to be true.
+
+| Action when the assignee is inactive | Result |
+|---|---|
+| Accept (employee or manager on behalf, including late acceptance) | denied `ASSIGNEE_INACTIVE` |
+| Any response or progress change by the employee | denied `ASSIGNEE_INACTIVE` |
+| Manager records a decline / withdrawal on behalf | allowed (administrative resolution) |
+| Manager cancels (reason) | allowed (legacy and scheduled) |
+| Manager completes scheduled work (TODO → DONE with reason, IN_PROGRESS → DONE) | allowed (administrative resolution) |
+| Manager starts or resets scheduled work (→ IN_PROGRESS, IN_PROGRESS → TODO) | denied `ASSIGNEE_INACTIVE` |
+| Legacy manager changes | unchanged except reopening DONE (N4) |
+
+Terminal-state errors (`CANCELLED`, `RESPONSE_FINAL`, `INVALID_STATE`) take precedence. Records in an invalid
+combination are refused by the policy (`INVALID_STATE`) and are prevented by the Stage 2 CHECK constraints; any
+pre-existing inconsistency needs a reviewed data correction, not a policy bypass.
+
+**Service requirement (Stage 3):** the service must read `User.isActive` (and role) **inside the same transaction**,
+after taking the assignee's User lock from §15 (`FOR NO KEY UPDATE` for responses, which conflicts with
+deactivation's `FOR UPDATE`), and pass that value to the policy. A value read before the transaction is never
+used.
+
+PENDING and DECLINED scheduled assignments can never enter IN_PROGRESS or DONE. Reassignment never rewrites
+`assigneeId`: the old record is cancelled (reason "reassigned") or stays DECLINED, and a new record with
+`replacesAssignmentId` is created in the same transaction.
+
+---
+
+## 7. Scheduling warnings and overrides
+
+### 7.1 Hard errors (never overridable)
+Invalid intervals or travel, unauthorized actor, inactive or non-WORKER assignee, duplicate active assignment
+for the same employee and shift, second active Team Lead, invalid lifecycle transition or combination, cancelled
+shift, rescheduling completed or (silently) ongoing work.
+
+### 7.2 Operational warnings (overridable by an authorized manager)
+
+| Warning | Raised when | Acceptance-gating |
+|---|---|---|
+| `OVERLAP` | effective occupancy overlaps another eligible assignment of the employee | **yes** if the other assignment is ACCEPTED; visible otherwise |
+| `UNAVAILABLE` | overlaps declared unavailability | **yes** |
+| `SPECIALIZATION_MISMATCH` | the assigned duty is not in the employee's profile | no |
+| `LONG_DURATION` | planned interval > 24 h (D8) | no |
+| `LONG_TRAVEL` | travel > 1440 min on a side (N2) | no |
+| `TRAVEL_DUPLICATES_TRANSPORT` | uncovered travel overlaps a TRANSPORT-kind assignment of the same employee | no |
+| `TRAVEL_COVER_INVALID` | a cover link of the subject is invalid or currently removes nothing (facts carry side, target and issue code) | no — informational; the manager corrects or removes the link instead of overriding it |
+
+An employee may accept a conflicting assignment **only** when every acceptance-gating warning has a valid
+manager override; the employee may always decline. This resolves the earlier inconsistency where a manager could
+override at creation but the employee could not accept.
+
+### 7.3 Override validity (warning-specific facts)
+
+Each warning carries `type`, `subjectId`, `relatedId` and a canonical `facts` string. An override is valid only
+when **all four match exactly**:
+
+| Warning | Facts that must be unchanged |
+|---|---|
+| OVERLAP | subject occupancy segments; related occupancy segments; related response |
+| UNAVAILABLE | subject occupancy segments; unavailability interval |
+| SPECIALIZATION_MISMATCH | duty code; sorted profile specializations |
+| LONG_DURATION | planned interval |
+| LONG_TRAVEL | travel minutes before / after |
+| TRAVEL_DUPLICATES_TRANSPORT | travel segments; transport interval; related response |
+
+Progress changes of the related assignment (TODO → IN_PROGRESS) do not change the conflict and are not facts;
+cancellation or decline makes the warning disappear. When any fact changes, the override is **stale** and a new
+manager decision is required; a new conflict has no override at all. Overrides are **append-only and immutable**
+— staleness is computed, never stored, so no override row is ever updated or locked; a manager withdraws
+a decision by cancelling or reassigning. The record holds the manager, time, reason (internal), warning type and
+related record. Workers see only "acknowledged by a manager" plus the warning type (N8).
+
+---
+
+## 8. Individual timing and schedule changes
+
+- **INHERIT**: planned = shift interval. **OFFSET**: planned start = shift start + `startOffsetMinutes`,
+  planned end = shift end + `endOffsetMinutes` (e.g. −60 = one hour before). Offsets are relative, so the
+  individual intent survives a shift move; they are **not** fixed appointment times (N1).
+- `plannedStartAt`/`plannedEndAt` are materialized for queries and recalculated when the shift changes.
+- Before a shift time change is applied, `planShiftReschedule` builds a manager-facing preview:
+
+| Effect | Applies to | Action |
+|---|---|---|
+| `UNCHANGED` | nothing changed | none |
+| `APPLY` | planned changed but effective interval identical | update, no reconfirmation |
+| `KEEP_PENDING` | material change of PENDING work | update, recheck conflicts/overrides |
+| `RECONFIRM` | material change of future ACCEPTED+TODO work | update, response → PENDING, previous response in audit, recheck |
+| `ONGOING_END_ADJUST` | dedicated "adjust end of ongoing assignment" operation, end only | update end, keep ACCEPTED/IN_PROGRESS, audit |
+| `BLOCKED_ONGOING` | IN_PROGRESS, or ACCEPTED with now ≥ effective start | reject |
+| `BLOCKED_COMPLETED` | DONE | reject (history protected) |
+| `SKIP_TERMINAL` | CANCELLED or DECLINED | never modified |
+
+If any row is blocked, nothing is applied. Travel changes go through the same classification (D13).
+Title/description changes never reset acceptance.
+
+## 9. Transportation time
+
+### 9.1 Representation
+Effective interval = `[plannedStart − travelBefore, plannedEnd + travelAfter)`; operational, travel-before and
+travel-after segments are reported separately. The effective interval is used for workload, occupancy,
+availability, conflict detection, calendar display and late withdrawal.
+
+### 9.2 Limits
+- **Business**: non-negative whole minutes; > 1440 per side → `LONG_TRAVEL` warning (N2).
+- **Technical (not business rules)**: `TECHNICAL_MAX_TRAVEL_MINUTES = 43200` and `TECHNICAL_MAX_OFFSET_MINUTES
+  = 43200` (30 days) prevent absurd values and overflow; the effective interval must stay inside the supported
+  date range (§11).
+
+### 9.3 Duplicate journeys
+An overlapping travel segment and a TRANSPORT-kind assignment are **not assumed to be the same journey**. The
+system raises `TRAVEL_DUPLICATES_TRANSPORT`, keeps both intervals and includes the overlap in conflict analysis.
+Transport time is de-duplicated only when a manager records a structured decision: `travelBeforeCoveredById` /
+`travelAfterCoveredById` points to the TRANSPORT assignment that represents that journey (audited). No automatic
+subtraction exists, and unrelated overlapping journeys are never merged.
+
+**Coverage rule (corrected in R1/R2, implemented in `src/lib/scheduling/assignment-facts.ts`):**
+
+1. A link is **valid** only when the source is a scheduled, non-TRANSPORT assignment with travel on that side, and
+   the target exists, is not the source, belongs to the same employee, is TRANSPORT-kind, is eligible (scheduled,
+   not cancelled, PENDING or ACCEPTED; DONE stays eligible as history) and overlaps the travel leg.
+2. A valid link removes **only** `travel leg ∩ target planned operational interval`. Any uncovered part of the
+   leg still counts. A TRANSPORT assignment longer than the leg removes only the overlapping part.
+3. The removed time is counted **exactly once — as part of the TRANSPORT assignment** (which counts in full).
+   Historical planned and effective intervals are never changed; coverage is computed at read time.
+4. An invalid link removes nothing and is reported (`coverageIssues` in workload, `TRAVEL_COVER_INVALID` in
+   conflict analysis): structural codes `SOURCE_NOT_SCHEDULED`, `SOURCE_IS_TRANSPORT`, `NO_TRAVEL_LEG`,
+   `SELF_REFERENCE`, `TARGET_NOT_FOUND`, `CROSS_EMPLOYEE`, `TARGET_NOT_TRANSPORT`; state codes `TARGET_INELIGIBLE`,
+   `NO_OVERLAP`. When the target later becomes ineligible (declined, cancelled), the travel counts again.
+5. Because only non-TRANSPORT assignments may carry links and links may only point to TRANSPORT assignments,
+   self-references and cycles are impossible by construction.
+6. **Conflict analysis applies the same rule pairwise:** a covered leg is not reported as overlapping *its own*
+   TRANSPORT assignment, but is still compared with every other assignment, so unrelated conflicts are never
+   suppressed. Transport overlapping the operational time remains an `OVERLAP`. Unavailability is checked against
+   the full effective interval (the employee is busy either way).
+
+**Different response statuses (rule APPROVED in the Stage 0–1 final approval).** The covered time is counted
+once and belongs to the TRANSPORT assignment's bucket; the uncovered rest of the leg stays in the covered
+assignment's bucket:
+
+| Covered assignment | TRANSPORT assignment | Covered part counts as | Rest of the leg counts as |
+|---|---|---|---|
+| ACCEPTED | ACCEPTED | confirmed | confirmed |
+| ACCEPTED | PENDING | **tentative** (pending transport is never confirmed) | confirmed |
+| PENDING | ACCEPTED | confirmed (the employee confirmed that journey) | tentative |
+| PENDING | PENDING | tentative | tentative |
+| any | DECLINED / CANCELLED | link inactive → whole leg counts in the covered assignment's bucket | — |
+| DECLINED / CANCELLED | any | covered assignment not counted; TRANSPORT counts on its own | — |
+
+The invariants Assigned = Confirmed + Tentative, Occupied ≤ Assigned and Conflict ≥ 0 hold in every case
+(tested on fixed cases and 300 random datasets).
+
+Example: 4 h operational 10:00–14:00 + 2 h travel 08:00–10:00, linked to a 1 h TRANSPORT 08:30–09:30 →
+4 h + 1 h uncovered travel + 1 h transport = **6 h** (the earlier implementation wrongly gave 5 h).
+
+**Future UI requirement (not implemented):** when an ACCEPTED operational assignment has a travel leg covered by a
+linked TRANSPORT assignment that is still PENDING, manager views (and the employee's own assignment view) show a
+non-blocking warning such as "Transport for this assignment is not yet confirmed". It disappears when the transport
+is accepted; if the transport is declined or cancelled, `TRAVEL_COVER_INVALID` is shown instead.
+
+## 10. Employee deactivation (D9, N5)
+
+Blocking assignments (any time — future, ongoing or overdue; a past planned end never excuses them):
+- legacy `TODO` / `IN_PROGRESS`;
+- scheduled `PENDING` / `ACCEPTED` with `TODO` / `IN_PROGRESS`.
+
+Never blocking: DECLINED, CANCELLED, DONE (they remain history). Display categories:
+`UNSCHEDULED_LEGACY`, `FUTURE`, `ONGOING`, `OVERDUE` (`classifyBlocker`). The deactivation dialog lists them; the
+manager resolves each through normal lifecycle operations (reassign, cancel, complete with reason); the blocker
+check is repeated inside the deactivation transaction and returns a structured 409 listing the blockers.
+Nothing is cancelled or completed automatically. Pure policy is implemented (`isDeactivationBlocker`,
+`deactivationImpact`); database/API enforcement is Stage 5.
+
+---
+
+## 11. Business time
+
+- Asia/Tashkent is the business time zone. Its offset **was not always UTC+5** (IANA data shows other offsets
+  and daylight saving time in the Soviet period, e.g. 1990-07-01 00:00 UTC is 07:00 local). Since the early
+  1990s it has been UTC+5 without DST.
+- The implementation uses a fixed UTC+5 offset **only inside the supported range: business dates
+  2000-01-01 … 2099-12-31**. Inputs and conversions outside the range are rejected.
+- `scripts/verify-workload.mjs` cross-checks the fixed offset against `Intl` / IANA `Asia/Tashkent` at 3 202
+  sampled instants across the whole range; any future tzdata change (e.g. DST) fails the check.
+- Wall-time input (`YYYY-MM-DDTHH:mm[:ss]`) is interpreted as Tashkent time; strings with `Z` or an offset are
+  rejected there as ambiguous and handled by a separate strict ISO parser. Results never depend on the machine
+  time zone (verified under UTC, America/New_York and Asia/Tokyo).
+- Periods are half-open: day `[00:00, next 00:00)`, Monday-start week, calendar month.
+- **Input validation (R3):** every exported function that accepts a `BusinessDate` validates it first (whole
+  numbers, a real calendar date, year 2000–2099) and throws `RangeError` otherwise; invalid dates such as
+  2026-02-30, 2026-04-31, 2026-13-01 or 2025-02-29 are never normalised. `daysInMonth` rejects months outside
+  1–12; `periodContaining` rejects unknown period kinds; `addBusinessDays` rejects non-integer days.
+- **Range boundaries:** a period or result that would extend outside 2000-01-01 00:00 … 2100-01-01 00:00 is
+  **rejected, never clipped**, so a report never covers fewer days than its label says. Examples: the day
+  periods of 2000-01-01 and 2099-12-31 and the months January 2000 and December 2099 are valid; the week
+  containing 2000-01-01 (starts 1999-12-27) and the week containing 2099-12-31 (ends 2100-01-04) are rejected, as
+  are recommendation windows reaching outside the range and `addBusinessDays` past either end.
+
+## 12. Workload methodology
+
+### 12.1 Metrics (per employee, per period P; integer milliseconds, rounded only for display)
+
+Eligible rows: scheduled, not CANCELLED, response PENDING or ACCEPTED, valid schedule. Each eligible row
+contributes its occupancy segments (operational + uncovered travel), clipped to P.
+
+| Metric | Definition |
+|---|---|
+| Assigned Hours | Σ clipped segments of eligible rows (ACCEPTED + PENDING) |
+| Confirmed Hours | Σ for ACCEPTED rows (TODO, IN_PROGRESS, DONE) |
+| Tentative Hours | Σ for PENDING rows; **Assigned = Confirmed + Tentative** |
+| Occupied Hours | length of the union of all segments (unique scheduled time) |
+| Conflict Hours | Assigned − Occupied: **excess assignment-hours** caused by overlaps (≥ 0) |
+| Overlapping clock time | unique clock time covered by ≥ 2 segments — a different metric (three simultaneous 2-hour assignments: Conflict 4 h, overlapping clock time 2 h) |
+| Operational / travel before / travel after | reported separately, without double counting |
+| Complexity distribution | count of eligible rows intersecting P by LOW/MEDIUM/HIGH, confirmed and tentative separately; never weighted |
+| Outstanding unscheduled tasks | count of legacy TODO/IN_PROGRESS — a **current backlog**, not attributed to any period |
+
+### 12.2 Counting rules and limitations
+- Completed scheduled rows count by their historical **planned** interval; actual hours worked are out of scope
+  (Phase 4). Scheduled hours are not hours worked.
+- Cancelled and declined rows are excluded from period hours, even if cancelled late (limitation: late
+  cancellations disappear from planned history; the audit log keeps them).
+- Unscheduled legacy tasks never contribute hours and are not assigned to a period (no date-attribution rule).
+- Adjacent intervals do not overlap (half-open).
+
+### 12.3 Complexity definitions (descriptive, D7)
+- **LOW** — routine work in a single discipline with standard equipment, a familiar venue and no unusual time pressure.
+- **MEDIUM** — coordination across several disciplines, a larger equipment volume, or moderate time pressure.
+- **HIGH** — large or complex rigs, work at height or with heavy loads, tight turnaround, outdoor or overnight work, or live broadcast.
+
+### 12.4 Comparison (D14)
+- Median: none for an empty team; the single value for one employee; mean of the two middle values for even counts.
+- Ranking: ascending competition ranking ("1-2-2-4"); equal values share a rank; ties displayed by employee id;
+  zero hours ranked like any value. Difference from the median is shown.
+- Population is supplied by the caller: historical reporting may include inactive employees who had assignments
+  in the period (flagged); recommendation eligibility uses active WORKERs only. These are never mixed.
+
+## 13. Explainable staffing recommendations (later stage)
+
+Deterministic, rule-based, every candidate shows its reasons; no machine learning or opaque scores; the manager
+makes the final decision. Order of evaluation: (1) active WORKER, (2) not already active on the shift,
+(3) scheduling conflicts, (4) declared unavailability, (5) required specialization / unfilled requirements,
+(6) confirmed workload, (7) tentative workload, (8) recent HIGH-complexity assignments as context.
+Hard failures are not assignable; warnings are visible and overridable only under §7.
+
+**Comparison window (N7, provisional, configurable):** for business date D of the shift start,
+`[D−7 00:00, D+7 00:00)` Asia/Tashkent = exactly 14 business days (D−7 … D+6), implemented as
+`recommendationWindow(D, 7, 7)`. Rationale: covers both recent load and already-committed upcoming load and
+avoids calendar-week edge effects (a Monday shift would otherwise see an empty week). Limitations: fixed width
+regardless of contract type; ignores load outside the window; small teams make medians unstable.
+
+Never penalized: illness, personal circumstances, decline reasons, late withdrawal.
+
+## 14. RBAC matrix
+
+Existing permissions are reused (`src/lib/auth/permissions.ts`); one new permission is proposed:
+**`availability.manage_own`** (WORKER), so a read permission is never used for writes.
+
+| Capability | MANAGER | WORKER | Rule |
+|---|---|---|---|
+| View all shifts / assignments | ✔ | ✘ | `schedule.view_all`, `assignments.view_all` |
+| View own assignments | — | ✔ own | `assignments.view_own` + ownership from DB |
+| View crew of own shift (name, lead flag, duty only — N3) | ✔ | ✔ if assigned | new record rule `shiftCrew` |
+| Create / edit / cancel shift, requirements | ✔ | ✘ | `schedule.manage` |
+| Create / reassign / cancel assignment, set lead, overrides | ✔ | ✘ | `assignments.manage` |
+| Accept / decline / withdraw | on behalf (D5) | ✔ own | `assignments.manage` / `assignments.respond_own` |
+| Progress updates | ✔ | ✔ own | existing `updateStatus` rule + lifecycle policy |
+| Manage own unavailability | — | ✔ own | `availability.manage_own` (new) |
+| Manage anyone's unavailability | ✔ | ✘ | `schedule.manage` |
+| Workload overview / comparison | ✔ | ✘ | `workload.view_all` |
+| Own workload | ✔ | ✔ own | `workload.view_own` |
+
+Never exposed to other workers: decline reasons and comments, unavailability reasons and notes, manager notes,
+override reasons, phone numbers, workload. Audit metadata contains codes and IDs only — never free text.
+Specialization and Team Lead are never used for authorization. Authentication, sessions, Telegram login and
+dev-auth safeguards are unchanged.
+
+**Audit actions (all inside the business transaction):** `shift.create`, `shift.update`, `shift.cancel`,
+`shift.long_duration_ack`, `assignment.create`, `assignment.respond` (`{from, to, source, reasonCode,
+withdrawal, lateWithdrawal, lateAcceptance}`), `assignment.status_change`, `assignment.progress_correction`,
+`assignment.manager_complete`, `assignment.cancel`, `assignment.reassign`, `assignment.reschedule`
+(`{effect, previousResponse}`), `assignment.lead_change`, `assignment.travel_cover`, `scheduling.override`
+(`{warningType, relatedId}`), `availability.create/update/delete`.
+
+## 15. Transactions and lock order (design candidate — not yet proven deadlock-free)
+
+**Global order:** `Shift` (ascending id) → `User` (ascending id, one statement, one mode per row, no
+upgrades) → `Assignment` (ascending id) → `EmployeeUnavailability` (ascending id). `SchedulingOverride` and
+`AuditEvent` are insert-only. When the Event model exists, `Event` precedes `Shift`.
+
+**Lock modes.** `FOR NO KEY UPDATE` on an employee's `User` row is the *employee scheduling lock*: it conflicts
+with `FOR SHARE`, `FOR NO KEY UPDATE` and `FOR UPDATE` (so competing scheduling writes for the same employee and
+deactivation are serialized) but not with the `FOR KEY SHARE` taken by unrelated FK inserts. A shared lock alone
+never serializes competing scheduling writes.
+
+**Discover → lock → revalidate.** Operations that start from an assignment id read `shiftId` and
+`assigneeId` without locks (both immutable — reassignment creates a new row), lock in global order, then
+revalidate `version` / expected state and, for shift operations, the full assignment set; any difference → 409
+with a structured body. Transactions stay short; audit writes stay in the same transaction.
+
+| Operation | Shift | User | Assignment | Other |
+|---|---|---|---|---|
+| Legacy create (existing) | — | actor + assignee `FOR SHARE` | insert | audit |
+| Scheduled create / multi-create | `NO KEY UPDATE` | actor + all assignees `NO KEY UPDATE` | insert | overrides, audit |
+| Shift update (times, requirements, kind) | `NO KEY UPDATE` | actor + assignees of the shift `NO KEY UPDATE` | all shift rows `FOR UPDATE` | audit |
+| Shift cancel | `NO KEY UPDATE` | — | all shift rows `FOR UPDATE` | audit |
+| Accept / decline / withdraw | `FOR SHARE` | assignee (+ actor) `NO KEY UPDATE` | `FOR UPDATE` | override check, audit |
+| Progress update (incl. manager-complete, correction) | — | — | `FOR UPDATE` (existing) | audit |
+| Legacy reopen DONE → open | — | assignee `FOR SHARE` (must be active) | `FOR UPDATE` | audit |
+| Reassignment | `NO KEY UPDATE` (scheduled) | actor, old and new assignee `NO KEY UPDATE` | old row `FOR UPDATE`, insert new | audit |
+| Assignment cancel | `FOR SHARE` (scheduled) | — | `FOR UPDATE` | audit |
+| Team Lead change | `NO KEY UPDATE` | — | old + new lead `FOR UPDATE` (ascending); clear old first | audit |
+| Travel cover link | — | assignee `NO KEY UPDATE` | both rows `FOR UPDATE` | audit |
+| Employee deactivation (existing + blocker check) | — | active managers + target + actor `FOR UPDATE` (existing) | read only | audit |
+| Profile update (existing) | — | target + actor `FOR UPDATE` (existing) | — | audit |
+| Unavailability create / update / delete | — | owner + actor `NO KEY UPDATE` | — | row `FOR UPDATE`, audit |
+| Override creation / validation | part of the containing operation | assignee lock already held | — | insert only |
+
+**Review of state that other operations depend on:**
+- *Assignment eligibility / accepted workload / conflict validity* change on accept, decline, withdraw,
+  reschedule, reassignment and unavailability changes — all hold the employee scheduling lock. Cancellation only
+  removes load; it holds `Shift FOR SHARE` + the row lock, so concurrent readers can only see an extra
+  (conservative) warning or blocker, never a missing one.
+- *Specialization-mismatch validity* changes with profile updates, which take `User FOR UPDATE` and therefore
+  serialize with every scheduling operation for that employee.
+- *Deactivation blockers*: every path that creates, accepts, reassigns to, reschedules or reopens work for an
+  employee holds a lock on that employee's `User` row that conflicts with deactivation's `FOR UPDATE`, so the
+  in-transaction blocker re-check is race-free. Progress updates and manager completion do not create blockers.
+- *Shift cancellation state*: accept/decline take `Shift FOR SHARE`; shift cancel/update take `NO KEY UPDATE`,
+  so they serialize; progress updates race only on the row lock and are rejected if the row is CANCELLED.
+- *Active staffing coverage / lead uniqueness*: changes that add coverage hold the shift lock; partial unique
+  indexes are the last line of defence (`P2002` → 409).
+- No operation takes a `Shift` lock after a `User` lock, or a `User` lock after an `Assignment` lock.
+
+**Required Stage 3 concurrency tests** (dev database only): accept vs shift cancel; accept vs deactivation; two
+accepts of overlapping assignments; legacy PATCH reopen vs deactivation; scheduled create vs legacy create for the
+same worker; shift reschedule vs accept; lead change vs lead decline; cancel vs progress update; unavailability
+create vs accept; profile specialization edit vs assignment create; reassignment vs deactivation of the new
+assignee; two managers adding the same worker to one shift; old `PATCH /api/assignments/[id]` vs new respond
+endpoint on the same row. Each must end without deadlock or `P2024`, with exactly one winner and a structured 409
+for the loser.
+
+## 16. Staffing requirements
+
+- `ShiftRequirement (shiftId, specialization, quantity)` rows plus an overall `Shift.headcount`.
+  Relational rows were chosen over a JSON map: quantities can be constrained, referenced by assignments and
+  queried; the cost is one more table and join.
+- Each assignment fills **at most one** duty (`dutySpecialization`), so a multi-skilled person never covers two
+  simultaneous positions; the composite FK guarantees the duty belongs to the same shift.
+- Concepts kept apart: employee specialization (profile) · required specialization (requirement) · assigned duty
+  (assignment) · Team Lead (assignment flag).
+- Coverage per shift: required headcount; assigned / accepted / pending headcount; per requirement accepted,
+  pending and remaining = max(0, quantity − accepted − pending); missing specializations; "Team Lead required"
+  or "Team Lead not yet confirmed". DECLINED and CANCELLED never count as coverage.
+
+## 17. Event Management integration contract
+
+| Item | Owner | Contract |
+|---|---|---|
+| Event ID | Event module | stable string id |
+| Title, location | Event module | read via `getEventSummary(id)` |
+| Start / end | Event module | `timestamptz`; shifts may lie outside the event window (setup, transport) |
+| Status | Event module | e.g. PLANNED / CONFIRMED / CANCELLED / COMPLETED |
+| Event cancellation | Event module triggers | calls `cancelShiftsForEvent(tx, eventId, actor, reason)` inside its own transaction (lock order Event → Shift → …) |
+| Event schedule change | Event module triggers | calls `previewEventReschedule(eventId, newWindow)`; shifts are **never moved automatically** — a manager reviews and applies shift changes (§8) |
+| Shift ↔ Event link | Member 2 | `Shift.eventId` + FK (`onDelete: Restrict`) added only when the Event model exists; service validates existence and status |
+| Synchronization | both | Event module owns event fields; Member 2 owns shifts, staffing, responses and workload. No copying of event fields into shifts beyond the FK. |
+
+Until then the API accepts no event identifiers.
+
+## 18. Roadmap
+
+| Stage | Scope | Database |
+|---|---|---|
+| 0 | This design | — |
+| 1 | Pure time, interval, workload, conflict and lifecycle core + `verify:workload` | — |
+| 2 | Schema, constraints, RLS, `verify-db-constraints`, migration-tooling decision (N6) | dev DB, separate approval |
+| 3 | Lifecycle wired into the assignment service; legacy PATCH protection; respond / cancel / reassign APIs; concurrency tests | dev DB |
+| 4 | Shifts, requirements, conflicts and overrides APIs | dev DB |
+| 5 | Deactivation impact and blocking (D9) | dev DB |
+| 6–7 | Manager UI (Schedule, Create Shift, Shift Details, Staffing, Employee Selection, Conflict Review) and worker UI (Needs Response, My Schedule, My Availability, Assignment Details) | — |
+| 8 | Unavailability | dev DB |
+| 9 | Workload service and Workload Overview | — |
+| 10 | Recommendations | — |
+| 11 | Event FK integration | coordinated |
+| 12 | Regression, documentation, PR | — |
+
+## 19. Testing strategy
+
+- **Stage 1 (done):** `npm run verify:workload` — pure checks for time, intervals, travel, warnings and
+  overrides, lifecycle, workload and ranking, including a time-zone-independence run and a coverage matrix.
+  Existing pure suites (`verify:permissions`, unit parts of `verify:assignments` / `verify:employees`,
+  `verify:dev-auth` without `--url`) remain green.
+- **Later stages (dev database only):** HTTP integration for every endpoint; RBAC/ownership; database
+  constraint violations (each CHECK and partial index); the concurrency list in §15 including old vs new
+  endpoints; Phase 1 regression; `verify:dev-auth --expect-disabled` against production (read-only).
+
+## 20. Phase 4 — Attendance and actual working hours (approved design direction, NOT implemented)
+
+**Status.** `AttendanceRecord` / `AttendanceRevision`, the outcomes below, the terminal status `NOT_PERFORMED`, the
+DONE ↔ NOT_PERFORMED attendance-correction exception and employee self-reporting are **approved as the
+architectural direction for Phase 4**. Nothing of it is implemented: no enum value, schema field, API or UI exists,
+and the executable Stage 1 lifecycle deliberately does not know `NOT_PERFORMED`.
+
+### 20.1 Requirement
+Managers record what actually happened after a shift: an employee who accepted may not attend, arrive late, leave
+early, attend part of the shift or work longer. Managers can record and correct actual hours, including zero for
+a no-show. Planned intervals and the response history are **never** deleted or overwritten.
+
+Example: an employee accepts an 8-hour assignment and does not attend → planned hours 8, accepted planned hours 8,
+manager-confirmed actual hours 0, outcome `NO_SHOW`; the assignment and its acceptance history stay intact.
+
+### 20.2 Proposed model (separate from Assignment)
+
+```prisma
+enum AttendanceOutcome { FULL_ATTENDANCE PARTIAL_ATTENDANCE NO_SHOW EXCUSED_ABSENCE } // NOT_RECORDED is derived
+enum AttendanceSource  { MANAGER_RECORDED EMPLOYEE_REPORT_APPROVED EMPLOYEE_REPORT_CORRECTED }
+enum AttendanceCorrectionReason { DATA_ENTRY_ERROR LATE_INFORMATION TIMESHEET_RECONCILIATION EMPLOYEE_CLARIFICATION OTHER }
+
+model AttendanceRecord {                 // MANAGER-CONFIRMED values only; 0..1 per Assignment
+  id                       String   @id @default(cuid())
+  assignmentId             String   @unique
+  outcome                  AttendanceOutcome
+  source                   AttendanceSource
+  sourceReportId           String?  // the WorkReport it was based on (approved or corrected)
+  actualStartAt            DateTime? @db.Timestamptz(3) // operational
+  actualEndAt              DateTime? @db.Timestamptz(3)
+  actualTravelBeforeMinutes Int      @default(0)
+  actualTravelAfterMinutes  Int      @default(0)
+  breakMinutes             Int      @default(0)
+  actualWorkingMinutes     Int      // operational − breaks + actual travel; 0 for NO_SHOW / EXCUSED_ABSENCE
+  confirmedById            String
+  confirmedAt              DateTime @db.Timestamptz(3)
+  version                  Int      @default(0)
+  createdById              String
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+}
+
+model AttendanceRevision {               // append-only correction history
+  id                 String   @id @default(cuid())
+  attendanceRecordId String
+  revision           Int      // 1 = first recording
+  snapshot           Json     // full field values of this revision (no free text copied to AuditEvent)
+  correctionReason   AttendanceCorrectionReason? // required for revision > 1
+  correctionComment  String?  // required when reason = OTHER
+  actorId            String
+  createdAt          DateTime @default(now())
+  @@unique([attendanceRecordId, revision])
+}
+
+enum WorkReportStatus { SUBMITTED RETURNED SUPERSEDED APPROVED CORRECTED }
+
+model WorkReport {                       // employee self-report; rows are never edited except status/review fields
+  id                        String   @id @default(cuid())
+  assignmentId              String
+  submittedById             String   // must equal the assignee
+  version                   Int      // 1, 2, ... per assignment
+  status                    WorkReportStatus
+  actualStartAt             DateTime @db.Timestamptz(3)
+  actualEndAt               DateTime @db.Timestamptz(3)
+  breakMinutes              Int      @default(0)
+  actualTravelBeforeMinutes Int      @default(0)
+  actualTravelAfterMinutes  Int      @default(0)
+  reportedWorkingMinutes    Int
+  comment                   String?  // optional operational comment (no medical or personal details requested)
+  submittedAt               DateTime @default(now())
+  reviewedById              String?
+  reviewedAt                DateTime? @db.Timestamptz(3)
+  returnReasonCode          String?  // when RETURNED: e.g. TIMES_UNCLEAR, MISSING_BREAKS, OTHER
+  @@unique([assignmentId, version])
+}
+```
+
+- **NOT_RECORDED is derived**: no `AttendanceRecord` row means *not recorded* (an employee report alone is not a
+  confirmation). A missing record is never interpreted as a no-show or as zero hours, and "not recorded" is
+  always distinguishable from "confirmed 0 minutes".
+- Proposed CHECKs (NULL-safe): `FULL/PARTIAL ⇒ actualStartAt, actualEndAt NOT NULL, actualEndAt > actualStartAt,
+  actualWorkingMinutes > 0`; `NO_SHOW/EXCUSED_ABSENCE ⇒ actual times NULL and actualWorkingMinutes = 0`;
+  minutes ≥ 0 with technical limits; `source <> 'MANAGER_RECORDED' ⇒ sourceReportId IS NOT NULL`;
+  correction reason required for every revision after the first; `WorkReport.actualEndAt > actualStartAt`.
+- `EXCUSED_ABSENCE` (e.g. illness reported in time) is kept separate from `NO_SHOW`; no medical details are stored.
+- Every create/confirm/correct writes an `AttendanceRevision` and an `AuditEvent` (`attendance.record`,
+  `attendance.confirm`, `attendance.correct` with codes/ids only) in the same transaction.
+- Locking: `Assignment FOR UPDATE` → `AttendanceRecord FOR UPDATE`, with `version` checks (fits the global order).
+
+### 20.3 Closing accepted assignments that did not happen
+
+Problem: an ACCEPTED assignment whose employee did not attend must not end as DONE (that would mean completed
+work) or as CANCELLED (that is a manager decision before the work), and must not stay TODO forever (it would
+block deactivation and look like open work).
+
+**Decision: option 1 (`NOT_PERFORMED`) is approved** for Phase 4. A confirmed NO_SHOW or EXCUSED_ABSENCE gives
+zero actual minutes, keeps the planned hours and the acceptance history, closes the assignment, removes it from
+active staffing coverage and from deactivation blockers, and is never shown as completed work or as a manager
+cancellation. A PENDING assignment that was never accepted never becomes a no-show automatically.
+
+Options considered:
+1. **New terminal progress status `NOT_PERFORMED`** (approved). Reached only through attendance recording
+   with outcome NO_SHOW or EXCUSED_ABSENCE, from ACCEPTED + TODO after the effective start. Valid combination:
+   SCHEDULED / ACCEPTED / NOT_PERFORMED only.
+2. Separate closure field (`closedAt`, `closureOutcome`) on Assignment — keeps the enum but every "open work"
+   query, blocker rule and coverage rule must remember the extra field; easy to miss.
+3. Reuse DONE or CANCELLED — rejected: misrepresents completion or a manager cancellation.
+
+Mapping with option 1: FULL / PARTIAL attendance → DONE (+ attendance record); NO_SHOW / EXCUSED_ABSENCE →
+NOT_PERFORMED. A PENDING assignment whose shift passed without a response is not a no-show: the manager cancels it
+with a reason (history keeps PENDING + CANCELLED). Correcting a FULL attendance to NO_SHOW later moves DONE →
+NOT_PERFORMED (or back) **only** through the attendance-correction operation (approved, §20.6).
+
+### 20.4 Implications (to be implemented in Phase 4, not now)
+
+| Area | Implication |
+|---|---|
+| Lifecycle rules | Add `NOT_PERFORMED` to the progress enum and combination matrix; terminal except via attendance correction; never reachable by ordinary progress updates or by workers. |
+| Deactivation blockers | Unchanged rule (only TODO/IN_PROGRESS block) — closing a no-show with NOT_PERFORMED resolves the blocker without cancelling or completing it. |
+| Historical planned workload | Unchanged Phase 3 methodology: NOT_PERFORMED rows keep counting as planned and confirmed planned hours (history), exactly like DONE. |
+| Actual workload | Comes only from attendance records (§20.5). |
+| Staffing coverage | Past shifts: NOT_PERFORMED is shown as "accepted but did not attend", not as coverage. Ongoing shifts: a recorded no-show immediately stops counting as coverage. |
+| Performance indicators | No-show, partial-attendance and late-withdrawal counts are informational context only (Phase 4/5); excused absences are never counted as no-shows; no automatic penalties, salary deductions, disciplinary decisions or scores; medical or personal reasons are never used negatively. |
+| Assignment completion | DONE keeps meaning "work was performed"; a manager's direct completion (N9) still requires a reason and leaves actual hours NOT_RECORDED until attendance is confirmed. |
+| Database constraints | Combination CHECK extended; attendance CHECKs as in §20.2; `NOT_PERFORMED ⇒ an AttendanceRecord with outcome NO_SHOW/EXCUSED_ABSENCE exists` is cross-table → enforced in the service under the row lock (or a deferred constraint trigger, if approved). |
+| Audit history | Planned interval, response history and every attendance revision remain; nothing is overwritten. |
+
+### 20.5 Future actual-workload reporting
+
+| Metric | Definition |
+|---|---|
+| Planned Hours | Phase 3 Assigned Hours (unchanged) |
+| Confirmed Planned Hours | Phase 3 Confirmed Hours (unchanged) |
+| Employee-reported Actual Hours | latest non-superseded `WorkReport` per assignment, clipped to the period by its actual interval |
+| Manager-confirmed Actual Hours | `AttendanceRecord.actualWorkingMinutes`, clipped by the actual interval (0 for NO_SHOW / EXCUSED_ABSENCE) |
+| Planned vs Actual Variance | manager-confirmed actual − confirmed planned, **only over assignments with a record**; the number of assignments still NOT_RECORDED is always shown next to it |
+| Unrecorded attendance | accepted assignments past their effective end without an `AttendanceRecord` |
+| No-show / Excused absence / Partial attendance counts | counts by outcome in the period (excused absences are never counted as no-shows) |
+| Late Withdrawal Count | count of `lateWithdrawal = true` declines in the period (informational) |
+
+Planned hours are never presented as actual working hours. The Phase 3 planned methodology is not changed. Using
+historical actual workload as extra context in staffing recommendations requires separate business approval.
+
+**Privacy and fairness (binding for Phase 4):** no automatic penalties, salary deductions, disciplinary decisions
+or negative scores; medical or personal circumstances are never used negatively and are not stored (an excused
+absence carries no medical detail); no GPS tracking and no QR attendance registration.
+
+### 20.6 Attendance correction (approved exception)
+
+A manager may correct an erroneous attendance outcome, including the controlled transitions DONE → NOT_PERFORMED
+and NOT_PERFORMED → DONE. This is an **attendance correction, not a reopen**:
+
+- requires the attendance-management permission (centralized RBAC, managers only) and a structured
+  `AttendanceCorrectionReason` (comment required for OTHER);
+- appends an `AttendanceRevision` (previous and new outcome, minutes and times; actor; timestamp) and writes an
+  `AuditEvent` `attendance.correct` (codes, ids and minute values only) in the **same transaction**;
+- never moves the assignment to TODO or IN_PROGRESS, never changes the response, the acceptance history or the
+  planned interval, and is refused for any assignment that is not SCHEDULED + ACCEPTED with progress DONE or
+  NOT_PERFORMED;
+- locks `Assignment FOR UPDATE` → `AttendanceRecord FOR UPDATE` with `version` checks; deactivation blockers are
+  unaffected (both statuses are closed);
+- needs no stored recalculation: actual workload and attendance indicators are computed from the records.
+
+### 20.7 Valid combinations (Phase 4)
+
+| Attendance | Assignment (scheduled, ACCEPTED) | Actual minutes | Actual times |
+|---|---|---|---|
+| NOT_RECORDED (no record) | TODO, IN_PROGRESS, DONE | unknown (null — **not** 0) | — |
+| FULL_ATTENDANCE | DONE | > 0 (may exceed planned: overtime) | start and end set |
+| PARTIAL_ATTENDANCE | DONE | > 0 (late arrival, early leave, part of shift) | start and end set |
+| NO_SHOW | NOT_PERFORMED | 0 | none |
+| EXCUSED_ABSENCE | NOT_PERFORMED | 0 | none |
+
+Invalid: NOT_PERFORMED without a record; a record on PENDING, DECLINED, CANCELLED or legacy assignments; a record
+before the effective start; NO_SHOW / EXCUSED_ABSENCE on IN_PROGRESS work (the manager first corrects the progress
+with a reason). FULL / PARTIAL recorded on TODO or IN_PROGRESS work closes it as DONE.
+
+### 20.8 Employee self-reporting (approved)
+
+Employees may report their own actual work for their own ACCEPTED scheduled assignments after the effective start:
+actual start and end, breaks, actual travel where applicable, working time and an optional operational comment.
+
+```
+(no report) --submit--> SUBMITTED --approve----------> APPROVED   -> AttendanceRecord (source EMPLOYEE_REPORT_APPROVED)
+                         |  \--correct (reason)------> CORRECTED  -> AttendanceRecord with the manager's values
+                         |                                            (source EMPLOYEE_REPORT_CORRECTED; report kept unchanged)
+                         |--return (reason code)---> RETURNED --employee submits v+1--> SUBMITTED
+                         \--employee resubmits before review--> SUPERSEDED (v+1 is SUBMITTED)
+manager may at any time: record attendance independently (source MANAGER_RECORDED), including NO_SHOW / EXCUSED_ABSENCE
+```
+
+- Employee-reported values are **never** automatically manager-confirmed; only an `AttendanceRecord` is confirmed.
+- The original submission is preserved; a manager correction changes the record, never the report.
+- After a record exists, new employee reports are refused; disagreements go to the manager, whose corrections
+  follow §20.6.
+- Employees submit and view only their own reports (`own` scope, server-side); managers review according to
+  centralized RBAC. New permissions (e.g. `work_report.submit_own`, `attendance.manage`) need approval in Phase 4.
+
+### 20.9 Future integration points
+
+`isValidCombination`, `canTransitionProgress` (NOT_PERFORMED terminal; attendance correction as a separate policy
+function), `isDeactivationBlocker` (unchanged rule), staffing coverage (NOT_PERFORMED not counted for ongoing or
+past shifts), workload (NOT_PERFORMED keeps counting as planned history like DONE), the combination CHECK
+constraint, RBAC rules and audit action names.
+
+## 21. Stage 1 review findings (all corrected)
+
+A focused review after Stage 1 found the following. **All five are corrected** (approved) and covered by
+regression tests in `scripts/verify-workload.mjs` (rule tags `R1-*` … `R5-*`).
+
+| # | Correction made |
+|---|---|
+| R1 | Only `travel leg ∩ TRANSPORT interval` is removed; the rest of the leg counts; a non-overlapping or ineligible link removes nothing and is reported; same rule in workload and (pairwise) in conflicts; response-status allocation defined (§9.3). The wrong 5 h test now expects 6 h. |
+| R2 | Links only from scheduled non-TRANSPORT assignments with travel to eligible TRANSPORT assignments of the same employee; self, circular, TRANSPORT→TRANSPORT, wrong-kind, cross-employee and missing targets are detected and reported (`TRAVEL_COVER_INVALID`); DB/service enforcement planned (§4.3). |
+| R3 | `assertBusinessDate` at the start of every exported date helper; `daysInMonth` and `periodContaining` validate input; periods outside the supported range are rejected (§11). |
+| R4 | Required `assigneeActive` input in both policies; `ASSIGNEE_INACTIVE` for any acceptance and any employee action; managers can still resolve (§6.3). |
+| R5 | `assertAssignmentFacts` rejects unknown complexity (and other enum values) with `AssignmentFactsError` `INVALID_COMPLEXITY`; null stays `UNSPECIFIED`. |
+
+Original findings, for the record:
+
+| # | Severity | Finding | Proposed correction |
+|---|---|---|---|
+| R1 | High | An explicit travel-cover link removes the **whole** travel side even when the TRANSPORT assignment covers only part of it, or does not overlap it at all (probe: 2 h travel with a 1 h van gives 5 h instead of 6 h; a van on another day removes all travel). Violates "cover only the overlapping interval / do not remove unrelated transport". The existing test encoded the wrong expectation. | Remove only `travel ∩ transport.operational` (`subtract`); a link without overlap has no effect and raises a `TRAVEL_COVER_MISMATCH`-style warning in the service; update the test to 6 h and add partial/non-overlapping cases. |
+| R2 | Medium | Cover links are accepted from TRANSPORT assignments to other TRANSPORT assignments, so circular links (A↔B) are possible. | Only non-TRANSPORT assignments may carry cover links (pure rule + future CHECK/service rule); same-employee ownership enforced in the service (the pure code already ignores ids outside the employee's own list). |
+| R3 | Low | `businessWeekPeriod`, `businessMonthPeriod`, `recommendationWindow`, `addBusinessDays` and `businessDayOfWeek` silently normalise an invalid `BusinessDate` object (e.g. 2026-02-30 → 2026-03-02). String parsers and `businessDayPeriod` already reject it. | Validate the `BusinessDate` (and the supported range) at the start of every exported function that accepts one; add tests. |
+| R4 | Low | `canTransitionResponse` has no input for "assignee active", although an inactive assignee is a documented hard error (relevant to manager-recorded responses). | Add an `assigneeActive` policy input; deny with `ASSIGNEE_INACTIVE`. |
+| R5 | Nit | `computeEmployeeWorkload` would throw on an unknown complexity string (data is enum-constrained, so not reachable from the DB). | Map unknown values to `UNSPECIFIED` or reject explicitly. |
+
+Reviewed without defects: terminal-state protection, reconfirmation, late acceptance, late withdrawal,
+manager-recorded responses, manager direct completion, deactivation blockers, legacy compatibility, invariants of
+confirmed/tentative metrics (also under R1, since both buckets use the same segments), supported date boundaries
+and numeric limits.
+
+**Overrides.** Facts per warning type cover all relevant factors (§7.3). Observation: `LONG_DURATION` is produced
+per assignment (individual offsets and travel can make one assignment long) while the shift keeps its own
+interval-bound acknowledgement; both stay valid only for the exact interval.
+
+### 21.1 Override revocation (approved design direction, NOT implemented)
+
+Append-only overrides cannot be withdrawn while the warning facts are unchanged, so a separate append-only record
+is approved for a later stage:
+
+```prisma
+model SchedulingOverrideRevocation {
+  id          String   @id @default(cuid())
+  overrideId  String   @unique          // at most one revocation per override; the override row is never edited
+  revokedById String
+  reason      String                     // required, non-blank (CHECK), internal like the override reason
+  createdAt   DateTime @default(now())
+}
+model AcceptanceOverrideUse {            // insert-only: which overrides an acceptance relied on
+  assignmentId String
+  overrideId   String
+  acceptedAt   DateTime @db.Timestamptz(3)
+  @@id([assignmentId, overrideId])
+}
+```
+
+- **Who:** managers with the same permission that creates overrides (`schedule.manage`), server-side.
+- **Recorded:** actor, timestamp and mandatory reason; `AuditEvent` `scheduling_override.revoke` (ids and codes
+  only) in the same transaction.
+- **Effect on later acceptance:** `evaluateOverrides` ignores revoked overrides, so the warning is uncovered again
+  and an acceptance attempt is refused until a new manager decision exists.
+- **Existing acceptances are never undone.** Accepted assignments whose `AcceptanceOverrideUse` references a
+  revoked override are flagged "accepted under a revoked acknowledgement — review" in the manager views; the
+  manager decides (keep, cancel with reason, reassign or record a new override).
+- **Locks:** revocation takes the assignee's User lock (`FOR NO KEY UPDATE`) like acceptance, so a revocation and
+  a concurrent acceptance are serialized.
+
+## 22. Open items and risks
+
+- Phase 4 implementation of the approved attendance design (§20) and override revocation (§21.1).
+- Pending-transport warning for accepted assignments (§9.3) — future UI work.
+- Event module owner, timeline and contract confirmation (D1).
+- N6 team-wide tooling remains open; option A is approved only for the personal dev database; verification that
+  teammates' `db push` never drops the manual constraints.
+- Lock order is a reviewed design candidate; it must be proven by the Stage 3 concurrency tests.
+- Complexity definitions and the 14-day window should be validated with managers after first use.
+- Workload is planned time only; communicating that it is not a performance measure is part of the UI work.

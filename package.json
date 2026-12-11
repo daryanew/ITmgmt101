@@ -16,7 +16,8 @@
     "verify:dev-auth": "node scripts/verify-dev-auth.mjs",
     "verify:permissions": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-permissions.mjs",
     "verify:assignments": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env scripts/verify-assignments.mjs",
-    "verify:employees": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env scripts/verify-employees.mjs"
+    "verify:employees": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env scripts/verify-employees.mjs",
+    "verify:workload": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-workload.mjs"
   },
   "dependencies": {
     "@prisma/client": "^6.19.0",
