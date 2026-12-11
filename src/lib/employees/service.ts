@@ -11,7 +11,7 @@ import { AuthorizationError, authorizationErrorResponse, recordAudit, type Authe
 import { canAccessRecord, hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/prisma";
 import { toEmployeeDto, type EmployeeDto } from "./dto";
-import { maskTelegramId, type DirectoryFilters, type EmployeeProfileUpdate, type EmployeeRegistration } from "./validation";
+import { maskTelegramId, usernameSearchTerm, type DirectoryFilters, type EmployeeProfileUpdate, type EmployeeRegistration } from "./validation";
 
 export const DIRECTORY_PAGE_SIZE = 50;
 const TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
@@ -59,9 +59,10 @@ export async function listEmployees(
 
   const where: Prisma.UserWhereInput = {};
   if (filters.q) {
+    const usernameTerm = usernameSearchTerm(filters.q);
     where.OR = [
       { displayName: { contains: filters.q, mode: "insensitive" } },
-      { username: { contains: filters.q, mode: "insensitive" } },
+      ...(usernameTerm ? [{ username: { contains: usernameTerm, mode: "insensitive" as const } }] : []),
     ];
   }
   if (filters.role) where.role = filters.role;

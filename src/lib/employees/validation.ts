@@ -253,6 +253,15 @@ export function parseDirectoryFilters(input: QueryInput, { strict }: { strict: b
   return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, value: filters };
 }
 
+/**
+ * Search text to match against User.username, which is stored without "@".
+ * "@aziza" and "aziza" both match; a lone "@" does not search usernames.
+ */
+export function usernameSearchTerm(q: string): string | null {
+  const term = q.trim().replace(/^@/, "");
+  return term.length > 0 ? term : null;
+}
+
 /** Route parameter check for user IDs (cuid-like). */
 export function isValidUserId(value: unknown): value is string {
   return typeof value === "string" && ID_PATTERN.test(value);
