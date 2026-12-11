@@ -1,80 +1,64 @@
-import { Prisma } from "@prisma/client";
+// Compatibility endpoints for the Assignments page (/team). They use the same
+// Employee Management services as /api/employees, so there is only one
+// implementation of the worker list and of employee registration.
+
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth/session";
-import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth/authorize";
+import { employeeErrorResponse, listTeamWorkers, registerEmployee, rejectCrossOriginRequest } from "@/lib/employees/service";
+import { parseEmployeeRegistration } from "@/lib/employees/validation";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
+export const dynamic = "force-dynamic";
 
+// GET /api/team — employees.view. Workers for assignment allocation; no Telegram IDs.
 export async function GET() {
-  const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Sign in is required." }, { status: 401 });
-  if (user.role !== "MANAGER") {
-    return NextResponse.json({ error: "Manager access is required." }, { status: 403 });
+  try {
+    const viewer = await requireUser();
+    return NextResponse.json({ workers: await listTeamWorkers(viewer) });
+  } catch (error) {
+    const response = employeeErrorResponse(error);
+    if (response) return response;
+    throw error;
   }
-
-  const workers = await prisma.user.findMany({
-    where: { role: "WORKER" },
-    select: {
-      id: true,
-      telegramId: true,
-      displayName: true,
-      isActive: true,
-      createdAt: true,
-    },
-    orderBy: [{ isActive: "desc" }, { displayName: "asc" }],
-  });
-
-  return NextResponse.json({ workers });
 }
 
+// POST /api/team — users.manage. Same as POST /api/employees: registers a WORKER
+// from { displayName, telegramId }.
 export async function POST(request: Request) {
-  const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Sign in is required." }, { status: 401 });
-  if (user.role !== "MANAGER") {
-    return NextResponse.json({ error: "Manager access is required." }, { status: 403 });
-  }
-
-  let body: unknown;
   try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
-  }
+    const crossOrigin = rejectCrossOriginRequest(request);
+    if (crossOrigin) return crossOrigin;
 
-  if (!isRecord(body)) {
-    return NextResponse.json({ error: "Worker details are required." }, { status: 400 });
-  }
+    const actor = await requireUser();
 
-  const telegramId = typeof body.telegramId === "string" ? body.telegramId.trim() : "";
-  const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
-  if (!/^[1-9]\d{0,19}$/.test(telegramId)) {
-    return NextResponse.json({ error: "Enter a valid numeric Telegram user ID." }, { status: 400 });
-  }
-  if (displayName.length < 1 || displayName.length > 100) {
-    return NextResponse.json({ error: "Name must be between 1 and 100 characters." }, { status: 400 });
-  }
-
-  try {
-    const worker = await prisma.user.create({
-      data: { telegramId, displayName, role: "WORKER" },
-      select: {
-        id: true,
-        telegramId: true,
-        displayName: true,
-        isActive: true,
-        createdAt: true,
-      },
-    });
-    return NextResponse.json({ worker }, { status: 201 });
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      return NextResponse.json(
-        { error: "A user with this Telegram ID already exists." },
-        { status: 409 },
-      );
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
     }
+
+    const input = parseEmployeeRegistration(body);
+    if (!input.ok) {
+      const first = Object.values(input.errors)[0] ?? "Worker details are invalid.";
+      return NextResponse.json({ error: first, fieldErrors: input.errors }, { status: 400 });
+    }
+
+    const { employee, telegramIdLast4 } = await registerEmployee(actor, input.value);
+    return NextResponse.json(
+      {
+        worker: {
+          id: employee.id,
+          displayName: employee.displayName,
+          isActive: employee.isActive,
+          createdAt: employee.createdAt,
+          telegramIdLast4,
+        },
+      },
+      { status: 201 },
+    );
+  } catch (error) {
+    const response = employeeErrorResponse(error);
+    if (response) return response;
     throw error;
   }
 }

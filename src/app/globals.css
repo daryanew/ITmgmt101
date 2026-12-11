@@ -281,7 +281,7 @@ h1 {
 
 .module-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 13px;
 }
 
@@ -649,6 +649,651 @@ h1 {
   background: #e8f4dc;
   color: #526e3d;
   font-size: 20px;
+}
+
+/* ---------------------------------------------------------------------------
+   Shared navigation and controls (Employee Management)
+   ------------------------------------------------------------------------- */
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.app-nav {
+  display: flex;
+  gap: 16px;
+  font-size: 13px;
+}
+
+.app-nav a {
+  color: var(--muted);
+}
+
+.app-nav a:hover {
+  color: var(--ink);
+}
+
+.button-primary,
+.button-secondary,
+.button-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px 14px;
+  border: 1px solid #dce1da;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.button-primary {
+  border-color: #9fd65f;
+  background: var(--green);
+  font-weight: 600;
+}
+
+.button-danger {
+  border-color: #e3b8ae;
+  color: #a2412f;
+}
+
+.button-primary:hover,
+.button-secondary:hover,
+.button-danger:hover {
+  border-color: #9aa89d;
+}
+
+.button-primary:disabled,
+.button-secondary:disabled,
+.button-danger:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.welcome.compact {
+  padding: 46px 0 28px;
+}
+
+.welcome.compact h1 {
+  font-size: clamp(32px, 4vw, 46px);
+}
+
+.profile-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.head-actions,
+.form-actions,
+.filter-actions,
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.form-actions.centered {
+  justify-content: center;
+  margin-top: 18px;
+}
+
+.muted-text {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.notice,
+.loading-panel {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  color: #58645e;
+  font-size: 13px;
+}
+
+/* Directory filters */
+.directory-filters {
+  display: grid;
+  grid-template-columns: minmax(220px, 2fr) repeat(3, minmax(140px, 1fr)) auto;
+  align-items: end;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.field > span,
+.field > legend {
+  color: #64736a;
+  font-family: "DM Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.field input,
+.field select,
+.field textarea {
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid #dce1da;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.field textarea {
+  resize: vertical;
+}
+
+.field input:focus,
+.field select:focus,
+.field textarea:focus {
+  border-color: #82bf43;
+  outline: 2px solid rgb(182 237 114 / 35%);
+}
+
+.field-error,
+.form-error {
+  color: #a2412f;
+  font-size: 12px;
+}
+
+.form-error {
+  margin: 0;
+}
+
+.result-count {
+  margin: 20px 0 10px;
+  color: var(--muted);
+  font-family: "DM Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+
+/* Directory table (desktop) and cards (mobile) */
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.directory-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.directory-table th {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  color: #64736a;
+  font-family: "DM Mono", monospace;
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.directory-table td {
+  padding: 13px 16px;
+  border-bottom: 1px solid #eef1ec;
+  vertical-align: top;
+}
+
+.directory-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.employee-link {
+  font-weight: 600;
+}
+
+.employee-link:hover {
+  text-decoration: underline;
+}
+
+.directory-cards {
+  display: none;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.employee-card {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.employee-card-head,
+.employee-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.employee-card-meta {
+  justify-content: flex-start;
+}
+
+.pagination {
+  margin-top: 16px;
+}
+
+/* Badges and chips */
+.badge,
+.chip {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-family: "DM Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.badge-role {
+  background: #f2f4ee;
+  color: #4d5a53;
+}
+
+.badge-manager {
+  background: #1d2924;
+  color: #f0f3ec;
+}
+
+.badge-active {
+  background: #e8f4dc;
+  color: #3f6128;
+}
+
+.badge-inactive {
+  background: #f6e7e3;
+  color: #8a3b2b;
+}
+
+.chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chip {
+  border: 1px solid var(--line);
+  background: #fafbf8;
+  color: #4d5a53;
+}
+
+/* Profile */
+.profile-layout {
+  display: grid;
+  gap: 13px;
+}
+
+.profile-section {
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.profile-section h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+.section-hint {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.profile-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 20px;
+  margin: 12px 0 0;
+}
+
+.profile-grid dt {
+  margin-bottom: 6px;
+  color: #64736a;
+  font-family: "DM Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.profile-grid dd {
+  margin: 0;
+  font-size: 14px;
+}
+
+.profile-grid-wide {
+  grid-column: 1 / -1;
+}
+
+.notes-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.edit-form {
+  display: grid;
+  gap: 16px;
+}
+
+/* Unified Employee & Assignment workflow (small additions, existing styles). */
+.section-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.text-link,
+.panel-hint a,
+.assignment-assignee a {
+  color: #4a6942;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.text-link {
+  font-size: 12px;
+}
+
+.text-link:hover,
+.panel-hint a:hover,
+.assignment-assignee a:hover,
+.worker-link:hover strong {
+  color: #263d22;
+  text-decoration: underline;
+}
+
+.worker-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.panel-hint {
+  margin: -4px 0 16px;
+  line-height: 1.5;
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.summary-grid div {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fafbf8;
+}
+
+.summary-grid dt {
+  margin-bottom: 4px;
+  color: #64736a;
+  font-family: "DM Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.summary-grid dd {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 500;
+}
+
+.mono-text {
+  font-family: "DM Mono", monospace;
+  letter-spacing: 0.04em;
+}
+
+.assignment-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.status-final {
+  max-width: 180px;
+  margin: 0;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.checkbox-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* The generic `.field input` rule (full width, padding) must not apply to
+   checkboxes, otherwise each box stretches and pushes its label away. */
+.field .checkbox input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: #82bf43;
+  cursor: pointer;
+}
+
+/* Compact directory filters on desktop only; tablet and mobile rules below
+   are unchanged. */
+@media (min-width: 961px) {
+  .directory-filters {
+    grid-template-columns: minmax(200px, 1.6fr) repeat(3, minmax(130px, 0.9fr)) auto;
+    gap: 10px;
+    padding: 10px 12px;
+  }
+
+  .directory-filters .field {
+    gap: 4px;
+  }
+
+  .directory-filters .field input,
+  .directory-filters .field select {
+    padding: 7px 9px;
+  }
+
+  .directory-filters .filter-actions {
+    flex-wrap: nowrap;
+  }
+
+  .directory-filters .button-primary,
+  .directory-filters .button-secondary {
+    padding: 8px 12px;
+  }
+}
+
+/* Workspace links */
+.module-card-link:hover {
+  border-color: #9aa89d;
+}
+
+.module-status-live {
+  background: #e8f4dc;
+  color: #3f6128;
+}
+
+.empty-action {
+  margin-top: 16px;
+}
+
+@media (max-width: 960px) {
+  .directory-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .field-search,
+  .filter-actions {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .topbar-actions {
+    gap: 12px;
+  }
+
+  .directory-filters {
+    grid-template-columns: 1fr;
+  }
+
+  .table-wrap {
+    display: none;
+  }
+
+  .directory-cards {
+    display: grid;
+    gap: 9px;
+  }
+
+  .profile-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .profile-grid,
+  .checkbox-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .button-primary,
+  .button-secondary,
+  .button-danger {
+    padding: 11px 14px;
+  }
+}
+
+/* Development-only sign-in panel (rendered only when dev sign-in is available). */
+.dev-sign-in {
+  margin-top: 14px;
+  padding: 15px 18px 16px;
+  border: 1px dashed #cfd7cd;
+  border-radius: 7px;
+  background: rgb(245 246 241 / 60%);
+}
+
+.dev-sign-in-label {
+  margin: 0 0 12px;
+  color: #64736a;
+  font-family: "DM Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.09em;
+}
+
+.dev-sign-in-rows {
+  display: grid;
+  gap: 9px;
+}
+
+.dev-sign-in-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dev-sign-in-select {
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 8px 10px;
+  border: 1px solid #dce1da;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.dev-sign-in .sign-out {
+  flex: 0 0 auto;
+}
+
+.dev-sign-in .sign-out:disabled,
+.dev-sign-in-select:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.dev-sign-in-hint,
+.dev-sign-in-error {
+  margin: 0;
+  color: #58645e;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.dev-sign-in-error {
+  margin-top: 10px;
+  color: #a2412f;
 }
 
 @media (max-width: 760px) {

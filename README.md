@@ -20,9 +20,11 @@ Group members:
 
 - Next.js App Router and TypeScript web application.
 - PostgreSQL database with Prisma models for users, sessions, and audit events.
-- Manager and worker roles, with role-specific starting workspaces.
-- Telegram Mini App sign-in and Telegram Login/OIDC for regular browsers. Both flows verify Telegram identity on the server; only active, provisioned accounts can sign in.
-- Manager tools for adding/deactivating workers and creating assignments. Workers can view their assignments and update their status.
+- Manager and worker roles, with role-specific starting workspaces. Accounts with an unknown role get no workspace (deny by default).
+- Centralized role-based permissions with server-side enforcement — see [docs/ROLES_AND_PERMISSIONS.md](docs/ROLES_AND_PERMISSIONS.md).
+- Telegram Mini App sign-in and Telegram Login/OIDC for regular browsers. Both flows verify Telegram identity on the server; only active, provisioned accounts can sign in. The web app does not expose self-registration.
+- Team & assignments (`/team`): managers add workers by Telegram ID, deactivate/reactivate workers and create assignments. Workers can view their assignments and update their status.
+- Employee Management (`/employees`): directory, profiles, professional information and account status — see [docs/EMPLOYEE_MANAGEMENT.md](docs/EMPLOYEE_MANAGEMENT.md).
 - Session tokens are random, stored in the database as SHA-256 hashes, and sent in `HttpOnly`, `SameSite=Lax` cookies.
 
 Equipment and operations overview remain placeholders for later work.
@@ -47,9 +49,35 @@ Useful checks: `npm run lint`, `npx tsc --noEmit`, and `npm run build`.
 
 The browser sign-in uses OIDC authorization code flow with state, nonce, and PKCE. The server verifies the ID token against Telegram’s JWKS, issuer, audience, and expiry before looking up the provisioned account.
 
+## Local development & testing
+
+On Windows PowerShell use `npm.cmd` / `npx.cmd` instead of `npm` / `npx`.
+
+Development sign-in lets you test the Manager and Worker workspaces without Telegram, using fictional demo users only. It is available only when **all** of these hold:
+
+- `NODE_ENV=development` (never in `next build` / `next start` / hosting);
+- `DEV_AUTH_ENABLED="true"` in `.env`;
+- the server was started with `npm run dev:local` (bound to `127.0.0.1`, so other computers cannot connect);
+- `DATABASE_URL` points at the Supabase project named by `DEV_DATABASE_PROJECT_REF`;
+- the request is a same-origin request from the local machine.
+
+Otherwise the panel is not rendered and `POST /api/auth/dev-login` answers 404. The client sends only an allowlisted persona key (`manager-01`, `manager-02`, `worker-01` … `worker-20`); the server maps it to a `dev-…` Telegram ID and checks the role and active status in the database before calling the normal session code. Real Telegram IDs are numeric, so real users can never be used this way.
+
+1. In `.env`, set `DEV_AUTH_ENABLED="true"` and `DEV_DATABASE_PROJECT_REF` (see `.env.example`).
+2. `npm run db:seed` — creates or updates 22 demo users: 2 managers and 20 workers (repeatable, never deletes, refuses to run against any other database). These numbers apply to demo data only; the application does not limit the number of managers or workers.
+3. `npm run dev:local`, open http://127.0.0.1:3000 (or http://localhost:3000) and use the **Development only** panel: choose Manager 01 or Manager 02 and press **Sign in as Manager**, or choose one of the 20 workers and press **Sign in as Worker**. Each demo user is a separate account with its own sessions and audit history.
+4. `npm run verify:dev-auth -- --url http://127.0.0.1:3000` checks the guards against the running server.
+5. `npm run verify:permissions` checks the permission matrix and `npm run verify:assignments` checks assignment validation and status rules (Node.js 22.18+).
+
+Database security (development database): `prisma/sql/secure-data-api.sql` enables RLS and removes Supabase Data API (`anon`, `authenticated`) privileges from the internal tables; `prisma/sql/rollback-secure-data-api.sql` reverts it. Apply with `npx prisma db execute --file prisma/sql/secure-data-api.sql --schema prisma/schema.prisma`, then run `npm run db:verify-security`.
+
 ## Integration contract
 
-Managers can add workers from the Team & assignments page using the worker’s numeric Telegram ID. Existing managers still need to be provisioned once in the database. Each account requires a unique `telegramId`, `displayName`, and `role` (`MANAGER` or `WORKER`); set `isActive` to `true` to allow access. Deactivating an account blocks new sign-ins and sessions.
+Managers can add workers from the Team & assignments page using the worker’s numeric Telegram ID; the Telegram bot module may also provision users in the shared PostgreSQL database. Existing managers still need to be provisioned once in the database. Each account requires a unique `telegramId`, `displayName`, and `role` (`MANAGER` or `WORKER`); set `isActive` to `true` to allow access. Deactivating an account blocks new sign-ins and sessions. Roles are assigned only by an authorized server-side process (`users.manage`); users can never choose or raise their own role.
+
+`displayName` is the employee's working display name: the bot sets it when creating the user and must not overwrite it (or `role`) on later synchronisation; afterwards only managers change it through the Employee Management API. Telegram sign-in never writes to `User`. Details: [docs/EMPLOYEE_MANAGEMENT.md](docs/EMPLOYEE_MANAGEMENT.md).
+
+Every business API endpoint must enforce permissions on the server with `requirePermission` / `requireRecordAccess` from `src/lib/auth/authorize.ts` and write audit records with the real actor. See [docs/ROLES_AND_PERMISSIONS.md](docs/ROLES_AND_PERMISSIONS.md). The `/api/team` and `/api/assignments` routes use the same central helpers and shared services (`src/lib/employees/service.ts`, `src/lib/assignments/service.ts`); see the route table in [docs/ROLES_AND_PERMISSIONS.md](docs/ROLES_AND_PERMISSIONS.md).
 
 Assignments are created by managers and assigned to an active worker. Workers can update their own assignment status (`TODO`, `IN_PROGRESS`, `DONE`). Never trust a client-supplied role or Telegram ID; derive identity from verified Telegram data and role from the database.
 

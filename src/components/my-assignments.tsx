@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { workerStatusOptions } from "@/lib/assignments/validation";
 import {
   isAssignmentStatus,
   type AssignmentRecord,
@@ -32,7 +33,6 @@ export function MyAssignments() {
   const [error, setError] = useState("");
 
   const reload = useCallback(async () => {
-    setError("");
     try {
       const response = await fetch("/api/assignments");
       if (!response.ok) throw new Error(await getError(response, "Could not load assignments."));
@@ -49,18 +49,21 @@ export function MyAssignments() {
     void reload();
   }, [reload]);
 
-  async function updateStatus(id: string, status: AssignmentStatus) {
+  async function updateStatus(assignment: AssignmentRecord, status: AssignmentStatus) {
     setError("");
     try {
-      const response = await fetch(`/api/assignments/${id}`, {
+      const response = await fetch(`/api/assignments/${assignment.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status }),
+        // expectedStatus lets the server reject the change if the assignment
+        // was updated elsewhere since this list was loaded.
+        body: JSON.stringify({ status, expectedStatus: assignment.status }),
       });
       if (!response.ok) throw new Error(await getError(response, "Could not update assignment."));
       await reload();
     } catch (updateError) {
       setError(updateError instanceof Error ? updateError.message : "Could not update assignment.");
+      await reload();
     }
   }
 
@@ -93,22 +96,26 @@ export function MyAssignments() {
                   </p>
                 )}
               </div>
-              <label className="status-control">
-                <span>Update status</span>
-                <select
-                  aria-label={`Update status for ${assignment.title}`}
-                  value={assignment.status}
-                  onChange={(event) => {
-                    if (isAssignmentStatus(event.target.value)) {
-                      void updateStatus(assignment.id, event.target.value);
-                    }
-                  }}
-                >
-                  {Object.entries(statusLabels).map(([value, label]) => (
-                    <option key={value} value={value}>{label}</option>
-                  ))}
-                </select>
-              </label>
+              {workerStatusOptions(assignment.status).length > 1 ? (
+                <label className="status-control">
+                  <span>Update status</span>
+                  <select
+                    aria-label={`Update status for ${assignment.title}`}
+                    value={assignment.status}
+                    onChange={(event) => {
+                      if (isAssignmentStatus(event.target.value)) {
+                        void updateStatus(assignment, event.target.value);
+                      }
+                    }}
+                  >
+                    {workerStatusOptions(assignment.status).map((value) => (
+                      <option key={value} value={value}>{statusLabels[value]}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <p className="status-control status-final">Completed. Ask a manager to reopen it.</p>
+              )}
             </article>
           ))}
         </div>

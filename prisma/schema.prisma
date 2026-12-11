@@ -20,20 +20,37 @@ enum AssignmentStatus {
 }
 
 model User {
-  id            String        @id @default(cuid())
-  telegramId    String        @unique
-  displayName   String
-  username      String?
-  role          UserRole
-  isActive      Boolean       @default(true)
-  sessions      AuthSession[]
-  auditEvents   AuditEvent[]  @relation("AuditActor")
-  assignedTasks Assignment[]  @relation("AssignedTasks")
-  createdTasks  Assignment[]  @relation("CreatedTasks")
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  id              String           @id @default(cuid())
+  telegramId      String           @unique
+  displayName     String
+  username        String?
+  role            UserRole
+  isActive        Boolean          @default(true)
+  sessions        AuthSession[]
+  auditEvents     AuditEvent[]     @relation("AuditActor")
+  assignedTasks   Assignment[]     @relation("AssignedTasks")
+  createdTasks    Assignment[]     @relation("CreatedTasks")
+  employeeProfile EmployeeProfile?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
 
   @@index([role, isActive])
+}
+
+/// Professional (HR-light) data for an employee. Optional 1:1 with User.
+/// Identity, role, Telegram data and active status stay on User.
+model EmployeeProfile {
+  userId          String   @id
+  jobTitle        String?
+  specializations String[] @default([])
+  phone           String?
+  /// Manager-only professional notes. Never returned to workers.
+  managerNotes    String?
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([specializations], type: Gin)
 }
 
 model AuthSession {
