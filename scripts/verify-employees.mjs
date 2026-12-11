@@ -35,9 +35,15 @@ registerHooks({
 });
 
 const { SPECIALIZATIONS, isSpecializationCode, specializationLabel } = await import("../src/lib/employees/specializations.ts");
-const { parseProfileUpdate, parseStatusUpdate, parseDirectoryFilters, isValidUserId, LIMITS } = await import(
-  "../src/lib/employees/validation.ts"
-);
+const {
+  parseProfileUpdate,
+  parseStatusUpdate,
+  parseDirectoryFilters,
+  isValidUserId,
+  LIMITS,
+  parseEmployeeRegistration,
+  maskTelegramId,
+} = await import("../src/lib/employees/validation.ts");
 const { toEmployeeDto } = await import("../src/lib/employees/dto.ts");
 
 const results = [];
@@ -169,6 +175,57 @@ check(
   !/prisma\.user\.(update|updateMany|upsert|create|createMany|delete|deleteMany)\b/.test(oidcCallback),
 );
 check("Telegram browser sign-in only reads User by telegramId", /prisma\.user\.findUnique\(/.test(oidcCallback));
+
+// --- Employee registration (POST /api/employees and POST /api/team)
+const registration = parseEmployeeRegistration({ displayName: "  New Worker  ", telegramId: " 123456789 " });
+check("registration: valid input accepted and trimmed", registration.ok && registration.value.displayName === "New Worker" && registration.value.telegramId === "123456789");
+for (const forbidden of ["role", "isActive", "username", "id", "managerNotes", "jobTitle"]) {
+  const result = parseEmployeeRegistration({ displayName: "A", telegramId: "1", [forbidden]: "MANAGER" });
+  check(`registration rejects field "${forbidden}"`, !result.ok && Boolean(result.errors[forbidden]));
+}
+for (const [label, telegramId] of [["non-numeric", "abc"], ["username", "@someone"], ["leading zero", "0123"], ["zero", "0"], ["too long", "1".repeat(21)], ["negative", "-5"], ["decimal", "1.5"], ["number type", 12345], ["empty", ""], ["dev persona id", "dev-worker-001"]]) {
+  check(`registration rejects Telegram ID (${label})`, !parseEmployeeRegistration({ displayName: "A", telegramId }).ok);
+}
+check("registration accepts a 20-digit Telegram ID", parseEmployeeRegistration({ displayName: "A", telegramId: "9".repeat(20) }).ok);
+check("registration: name required", !parseEmployeeRegistration({ displayName: "  ", telegramId: "1" }).ok && !parseEmployeeRegistration({ telegramId: "1" }).ok);
+check("registration: 80-character name accepted", parseEmployeeRegistration({ displayName: "x".repeat(80), telegramId: "1" }).ok);
+check("registration: 81-character name rejected", !parseEmployeeRegistration({ displayName: "x".repeat(81), telegramId: "1" }).ok);
+check("registration: control characters rejected", !parseEmployeeRegistration({ displayName: "Bad\nName", telegramId: "1" }).ok);
+check("registration: non-object body rejected", !parseEmployeeRegistration(null).ok && !parseEmployeeRegistration([]).ok);
+check("mask: shows only the last four digits", maskTelegramId("123456789") === "•••• 6789" && !maskTelegramId("123456789").includes("12345"));
+
+// --- Unified workflow: Team and Assignment routes use the central helpers
+const routeFiles = {
+  "api/team": "../src/app/api/team/route.ts",
+  "api/team/[id]": "../src/app/api/team/[id]/route.ts",
+  "api/assignments": "../src/app/api/assignments/route.ts",
+  "api/assignments/[id]": "../src/app/api/assignments/[id]/route.ts",
+  "api/employees": "../src/app/api/employees/route.ts",
+};
+const routeSource = Object.fromEntries(
+  Object.entries(routeFiles).map(([name, file]) => [name, readFileSync(new URL(file, import.meta.url), "utf8")]),
+);
+for (const [name, text] of Object.entries(routeSource)) {
+  // Authorization must use permissions; comparing the signed-in user's role inline is not allowed.
+  // (A check on the *target* record, e.g. "this endpoint handles workers only", is data validation.)
+  check(`${name}: no inline role checks on the signed-in user`, !/\b(user|actor|viewer)\.role\b/.test(text));
+  check(`${name}: uses requireUser/requirePermission`, /require(User|Permission)\(/.test(text));
+  check(`${name}: does not select or return telegramId`, !/telegramId:\s*true/.test(text) && !/telegramId:\s*(input|body|employee)\.telegramId/.test(text));
+  if (/export async function (POST|PATCH)/.test(text)) {
+    check(`${name}: mutations reject cross-origin requests`, /rejectCrossOriginRequest\(request\)/.test(text));
+  }
+  check(`${name}: no direct prisma writes (services only)`, !/prisma\.\w+\.(create|update|upsert|delete)\w*\(/.test(text));
+}
+check("api/team/[id] delegates to setEmployeeActive", /setEmployeeActive\(/.test(routeSource["api/team/[id]"]));
+check("api/team POST delegates to registerEmployee", /registerEmployee\(/.test(routeSource["api/team"]));
+check("api/employees POST delegates to registerEmployee", /registerEmployee\(/.test(routeSource["api/employees"]));
+const employeeService = readFileSync(new URL("../src/lib/employees/service.ts", import.meta.url), "utf8");
+const registerBody = employeeService.slice(employeeService.indexOf("export async function registerEmployee"), employeeService.indexOf("export async function getEmployeeAccount"));
+check("registerEmployee: requires users.manage", /hasPermission\(actor\.role, "users\.manage"\)/.test(registerBody));
+check("registerEmployee: always creates WORKER", /role: "WORKER"/.test(registerBody) && !/role: input/.test(registerBody));
+check("registerEmployee: audit in the same transaction", /\$transaction\(async \(tx\)/.test(registerBody) && /recordAudit\(tx, actor/.test(registerBody));
+check("registerEmployee: Telegram ID not in audit metadata", !/metadata:[^}]*telegramId/.test(registerBody));
+check("setEmployeeActive never touches assignments", !/assignment\./.test(employeeService.slice(employeeService.indexOf("export async function setEmployeeActive"))));
 
 // ============================================================== B. HTTP checks
 const args = process.argv.slice(2);

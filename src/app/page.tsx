@@ -8,7 +8,8 @@ import { SignIn } from "@/components/sign-in";
 import { SignOutButton } from "@/components/sign-out-button";
 
 const managerModules: { title: string; detail: string; status: string; href?: string }[] = [
-  { title: "Team & assignments", detail: "Manage team members and assigned work", status: "Open workspace", href: "/team" },
+  { title: "Employees", detail: "Directory, profiles and employee registration", status: "Open directory", href: "/employees" },
+  { title: "Assignments", detail: "Create, allocate and track assigned work", status: "Open workspace", href: "/team" },
   { title: "Equipment", detail: "Availability and condition tracking", status: "Coming soon" },
   { title: "Operations", detail: "Events and activity overview", status: "Coming soon" },
 ];

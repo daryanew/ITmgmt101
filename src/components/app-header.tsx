@@ -27,7 +27,7 @@ export function AppHeader({ nav = [] }: { nav?: NavItem[] }) {
 export const MANAGER_NAV: NavItem[] = [
   { href: "/", label: "Workspace" },
   { href: "/employees", label: "Employees" },
-  { href: "/team", label: "Team & assignments" },
+  { href: "/team", label: "Assignments" },
 ];
 
 export const WORKER_NAV: NavItem[] = [

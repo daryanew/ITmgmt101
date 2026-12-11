@@ -3,6 +3,7 @@ import { AppHeader, MANAGER_NAV } from "@/components/app-header";
 import { EmployeeFilters } from "@/components/employees/employee-filters";
 import { EmployeeList } from "@/components/employees/employee-list";
 import { requirePagePermission } from "@/lib/auth/page-guards";
+import { hasPermission } from "@/lib/auth/permissions";
 import { listEmployees } from "@/lib/employees/service";
 import { DEFAULT_DIRECTORY_FILTERS, parseDirectoryFilters, type DirectoryFilters } from "@/lib/employees/validation";
 
@@ -26,15 +27,25 @@ export default async function EmployeesPage({ searchParams }: PageProps) {
   const parsed = parseDirectoryFilters(await searchParams, { strict: false });
   const filters = parsed.ok ? parsed.value : DEFAULT_DIRECTORY_FILTERS;
   const { items, nextCursor } = await listEmployees(viewer, filters);
+  const canRegister = hasPermission(viewer.role, "users.manage");
   const filtered = Boolean(filters.q || filters.role || filters.specialization || filters.status !== "active");
 
   return (
     <main className="page-shell">
       <AppHeader nav={MANAGER_NAV} />
-      <section className="welcome compact">
-        <p className="eyebrow">EMPLOYEE DIRECTORY</p>
-        <h1>Your team.</h1>
-        <p className="subheading">Search, filter and maintain professional information for every employee.</p>
+      <section className="welcome compact profile-head">
+        <div>
+          <p className="eyebrow">EMPLOYEE DIRECTORY</p>
+          <h1>Your team.</h1>
+          <p className="subheading">Search, filter and maintain professional information for every employee.</p>
+        </div>
+        {canRegister && (
+          <div className="head-actions">
+            <Link className="button-primary" href="/employees/new">
+              Add employee
+            </Link>
+          </div>
+        )}
       </section>
 
       <EmployeeFilters filters={filters} />

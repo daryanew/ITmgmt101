@@ -121,6 +121,47 @@ export function parseProfileUpdate(body: unknown): ValidationResult<EmployeeProf
   return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, value };
 }
 
+/** Numeric Telegram user ID (usernames are not unique and are never accepted here). */
+export const TELEGRAM_ID_PATTERN = /^[1-9]\d{0,19}$/;
+
+/** The only fields accepted when a manager registers a new employee. */
+export const REGISTRATION_FIELDS = ["displayName", "telegramId"] as const;
+
+export type EmployeeRegistration = { displayName: string; telegramId: string };
+
+/**
+ * Validates POST /api/employees and POST /api/team bodies. Registration always
+ * creates a WORKER: role, status and every other key are rejected.
+ */
+export function parseEmployeeRegistration(body: unknown): ValidationResult<EmployeeRegistration> {
+  if (!isPlainObject(body)) {
+    return { ok: false, errors: { body: "Request body must be a JSON object." } };
+  }
+  const errors: FieldErrors = {};
+  for (const key of Object.keys(body)) {
+    if (!(REGISTRATION_FIELDS as readonly string[]).includes(key)) {
+      errors[key] = "This field cannot be set during registration.";
+    }
+  }
+  if (Object.keys(errors).length > 0) return { ok: false, errors };
+
+  const name = optionalText(body.displayName ?? null, "displayName", LIMITS.displayName, errors);
+  if (name === null) errors.displayName = "Name is required.";
+
+  const telegramId = typeof body.telegramId === "string" ? body.telegramId.trim() : "";
+  if (!TELEGRAM_ID_PATTERN.test(telegramId)) {
+    errors.telegramId = "Enter a valid numeric Telegram user ID.";
+  }
+
+  if (Object.keys(errors).length > 0 || typeof name !== "string") return { ok: false, errors };
+  return { ok: true, value: { displayName: name, telegramId } };
+}
+
+/** Shows only the last four characters of a Telegram ID, e.g. "•••• 4821". */
+export function maskTelegramId(telegramId: string): string {
+  return `•••• ${telegramId.slice(-4)}`;
+}
+
 /** Validates a POST /api/employees/[userId]/status body: exactly { isActive: boolean }. */
 export function parseStatusUpdate(body: unknown): ValidationResult<{ isActive: boolean }> {
   if (!isPlainObject(body) || Object.keys(body).length !== 1 || typeof body.isActive !== "boolean") {

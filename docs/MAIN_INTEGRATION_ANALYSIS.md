@@ -142,7 +142,14 @@ Schema extensions are additive, but they change the shared schema and need team 
 | `.env.example`, `package.json`, `package-lock.json`, `src/app/globals.css` | Merged automatically and reviewed. `jose` 6.3.1 is present in both `package.json` and the lock file; `npm install` left the lock file unchanged. |
 | `scripts/verify-employees.mjs` | Added 2 static checks: the browser OIDC callback only reads `User` (`displayName` contract). |
 
-## 5b. Detailed integration plan (Proposed — not implemented)
+## 5b. Detailed integration plan
+
+> **Status (2026-12-11): items 1–4 implemented in the working tree, not yet committed.** See `docs/EMPLOYEE_MANAGEMENT.md` ("Unified workflow with Team & Assignments") and `docs/ROLES_AND_PERMISSIONS.md` ("Implemented routes and their permissions"). Differences from the text below, following the approved decisions:
+> - registration requires `users.manage`, not `employees.manage`;
+> - `GET /api/team` no longer returns `telegramId` (its only consumer was `src/components/team-workspace.tsx`);
+> - the *Team members* panel on `/team` is kept until the author of `/team` agrees to remove it.
+>
+> Items 5 (extended Assignment fields) and 6 for the shared database are still open. Item 6 was done on the personal development database, see 5c.
 
 ### 1. One employee management workflow
 
@@ -219,6 +226,72 @@ All changes are additive and nullable, so `main`'s existing UI keeps working. Th
 | `/team`, `/api/assignments`, worker "My assignments" at runtime | The `Assignment` table does not exist yet in the personal development database |
 | `verify:employees --url` (data-writing HTTP suite) | Needs separate approval. Employee routes are unaffected by the missing table, but the worker home page now loads assignments. |
 | `db:verify-security` covering `Assignment` | Table and RLS SQL not yet created |
+
+## 5c. Database synchronization of the personal development database (completed 2026-12-11)
+
+**Result:** all three approved steps were executed against Member 2's personal development database only. The shared team development project was not touched.
+
+| Step | Result |
+|---|---|
+| Pre-check | Branch `feature/employee-management` at `dbc40f5`. `DATABASE_URL` and `DIRECT_URL` point to the designated personal development project. No development server running. The diff was re-checked immediately before execution and matched the approved 6 statements exactly (no `DROP`, no change to existing tables). |
+| 1. `prisma db push` | ✅ "Your database is now in sync". `Assignment` was created with 9 columns, the `AssignmentStatus` enum (`TODO`, `IN_PROGRESS`, `DONE`), the primary key, 2 indexes and 2 foreign keys (`ON DELETE RESTRICT ON UPDATE CASCADE`). The table is empty. |
+| 2. `secure-assignment.sql` | ✅ RLS enabled, 0 policies. No ACL entries for `anon`, `authenticated` or `PUBLIC`. Effective table and column privileges of `anon`/`authenticated` (including inherited ones) are none, and neither role is a member of another role. Prisma connects as `postgres` (owner, `BYPASSRLS`). |
+| 3. `db:verify-security` | ✅ **54/54**. Every denial was confirmed by PostgreSQL "permission denied". |
+| Prisma CRUD on `Assignment` | ✅ Create, read (with relation), update (`TODO` → `IN_PROGRESS`) and delete inside one transaction, which was then rolled back. 0 rows remain. |
+| Baseline comparison | ✅ Identical before and after: users (22, all active), employee profiles (22), worker-01 profile, audit records (33), sessions (1), and the columns, constraints, indexes and ACLs of the 4 existing tables. |
+| Drift | ✅ `prisma migrate diff --exit-code` reports no remaining difference. |
+
+The rollback script `prisma/sql/rollback-secure-assignment.sql` was not executed.
+
+### Original plan (as approved)
+
+Pre-checks (2026-12-11):
+- `DATABASE_URL` and `DIRECT_URL` point to the same project as `DEV_DATABASE_PROJECT_REF`, which is not the shared team project.
+- `.env` is ignored by Git and not tracked.
+- `prisma validate` passes.
+
+`prisma migrate diff --from-schema-datasource --to-schema-datamodel --script` (read-only) produces:
+
+```sql
+CREATE TYPE "AssignmentStatus" AS ENUM ('TODO', 'IN_PROGRESS', 'DONE');
+
+CREATE TABLE "Assignment" (
+    "id" TEXT NOT NULL,
+    "title" TEXT NOT NULL,
+    "description" TEXT,
+    "status" "AssignmentStatus" NOT NULL DEFAULT 'TODO',
+    "dueAt" TIMESTAMP(3),
+    "assigneeId" TEXT NOT NULL,
+    "createdById" TEXT NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    CONSTRAINT "Assignment_pkey" PRIMARY KEY ("id")
+);
+CREATE INDEX "Assignment_assigneeId_status_idx" ON "Assignment"("assigneeId", "status");
+CREATE INDEX "Assignment_createdById_createdAt_idx" ON "Assignment"("createdById", "createdAt");
+ALTER TABLE "Assignment" ADD CONSTRAINT "Assignment_assigneeId_fkey" FOREIGN KEY ("assigneeId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "Assignment" ADD CONSTRAINT "Assignment_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+```
+
+Assessment:
+- Strictly additive: one new enum type, one new table, two indexes and two foreign keys on the new table.
+- No `ALTER`, `DROP` or data change on `User`, `AuthSession`, `AuditEvent` or `EmployeeProfile`.
+- Adding the foreign keys takes a brief lock on `User`; it changes no rows or columns.
+- Behavioural note: once assignments exist, deleting a `User` who is assignee or creator of an assignment is blocked (`ON DELETE RESTRICT`). Users are deactivated, not deleted, in this application.
+- Between `db push` and the RLS script, the new table is already inaccessible to `anon`/`authenticated`, because the default privileges for new tables grant them nothing. The RLS script adds RLS and an explicit revoke.
+- Enum types are usable by `PUBLIC` in PostgreSQL by default, as with the existing `UserRole`. Types expose no data.
+
+Proposed execution order (each step requires approval):
+1. `npx.cmd prisma db push` (no `--accept-data-loss`, no `--force-reset`).
+2. `npx.cmd prisma db execute --file prisma/sql/secure-assignment.sql --schema prisma/schema.prisma`.
+3. Extend `scripts/verify-db-security.mjs`:
+   - `TABLES` += `"Assignment"`;
+   - `KEY_COLUMN.Assignment = "id"`.
+
+   This adds 10 checks: 6 denial checks (SELECT/UPDATE/DELETE × anon/authenticated), 2 `has_table_privilege` checks, 1 RLS check and 1 ACL check. The expected total becomes **54**.
+4. `npm.cmd run db:verify-security`, then compare the fingerprints of users, employee profiles (including worker-01) and audit records with the values recorded before the change.
+
+Rollback: `prisma/sql/rollback-secure-assignment.sql` (disables RLS only). Dropping the table is not part of the rollback; it would be a separate, explicitly approved step.
 
 ## 5. Proposed integration plan
 

@@ -1,32 +1,38 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
+import { AppHeader, MANAGER_NAV } from "@/components/app-header";
 import { SignIn } from "@/components/sign-in";
-import { SignOutButton } from "@/components/sign-out-button";
 import { TeamWorkspace } from "@/components/team-workspace";
+import { hasPermission } from "@/lib/auth/permissions";
 import { getCurrentUser } from "@/lib/auth/session";
+import { isValidAssignmentId } from "@/lib/assignments/validation";
+import { isAssignmentStatus } from "@/lib/operations-types";
 
-export default async function TeamPage() {
+export const dynamic = "force-dynamic";
+
+type PageProps = { searchParams: Promise<Record<string, string | string[] | undefined>> };
+
+// Assignments workspace (route kept as /team for compatibility).
+export default async function TeamPage({ searchParams }: PageProps) {
   const user = await getCurrentUser();
 
   if (!user) return <SignIn />;
-  if (user.role !== "MANAGER") redirect("/");
+  if (!hasPermission(user.role, "assignments.manage")) redirect("/");
+
+  const params = await searchParams;
+  const assignee = typeof params.assignee === "string" && isValidAssignmentId(params.assignee) ? params.assignee : "";
+  const status = typeof params.status === "string" && isAssignmentStatus(params.status) ? params.status : "";
+  const canRegister = hasPermission(user.role, "users.manage");
 
   return (
     <main className="page-shell">
-      <header className="topbar">
-        <Link className="wordmark" href="/">IOSIS<span> / OPERATIONS</span></Link>
-        <div className="topbar-actions">
-          <Link className="text-button" href="/">Workspace</Link>
-          <SignOutButton />
-        </div>
-      </header>
+      <AppHeader nav={MANAGER_NAV} />
       <section className="welcome compact-welcome">
         <p className="eyebrow">MANAGER WORKSPACE</p>
-        <h1>Team &amp; assignments</h1>
-        <p className="subheading">Manage access and keep work moving across your team.</p>
+        <h1>Assignments</h1>
+        <p className="subheading">Allocate work to your team and keep it moving.</p>
       </section>
-      <TeamWorkspace />
-      <footer className="page-footer">IOSIS OPERATIONS HUB <span>TEAM WORKSPACE</span></footer>
+      <TeamWorkspace canRegister={canRegister} initialAssignee={assignee} initialStatus={status} />
+      <footer className="page-footer">IOSIS OPERATIONS HUB <span>ASSIGNMENTS</span></footer>
     </main>
   );
 }

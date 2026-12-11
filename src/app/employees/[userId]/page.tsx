@@ -6,7 +6,8 @@ import { AuthorizationError } from "@/lib/auth/authorize";
 import { requirePageUser } from "@/lib/auth/page-guards";
 import { hasPermission } from "@/lib/auth/permissions";
 import type { EmployeeDto } from "@/lib/employees/dto";
-import { EmployeeOperationError, getEmployeeForViewer } from "@/lib/employees/service";
+import { getAssignmentSummary } from "@/lib/assignments/service";
+import { EmployeeOperationError, getEmployeeAccount, getEmployeeForViewer } from "@/lib/employees/service";
 import { isValidUserId } from "@/lib/employees/validation";
 
 export const dynamic = "force-dynamic";
@@ -28,6 +29,15 @@ export default async function EmployeeProfilePage({ params }: PageProps) {
 
   const canManage = hasPermission(viewer.role, "employees.manage");
   const isOwn = viewer.id === employee.id;
+  const [assignmentSummary, account] = await Promise.all([
+    getAssignmentSummary(viewer, employee.id),
+    getEmployeeAccount(viewer, employee.id),
+  ]);
+  const assignmentsHref = hasPermission(viewer.role, "assignments.view_all")
+    ? `/team?assignee=${encodeURIComponent(employee.id)}`
+    : isOwn
+      ? "/"
+      : null;
 
   return (
     <main className="page-shell">
@@ -49,7 +59,12 @@ export default async function EmployeeProfilePage({ params }: PageProps) {
           </div>
         )}
       </section>
-      <EmployeeProfileView employee={employee} />
+      <EmployeeProfileView
+        account={account}
+        assignmentSummary={assignmentSummary}
+        assignmentsHref={assignmentsHref}
+        employee={employee}
+      />
       <footer className="page-footer">IOSIS OPERATIONS HUB <span>FOUNDATION PREVIEW</span></footer>
     </main>
   );

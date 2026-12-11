@@ -102,6 +102,10 @@ export const RECORD_ACCESS = {
     read: { any: "assignments.view_all", own: "assignments.view_own" },
     manage: { any: "assignments.manage" },
     respond: { own: "assignments.respond_own" },
+    // Progress status (TODO / IN_PROGRESS / DONE): managers on every assignment,
+    // workers only on assignments where they are the assignee. Which transitions
+    // are allowed is decided by src/lib/assignments/validation.ts.
+    updateStatus: { any: "assignments.manage", own: "assignments.respond_own" },
   },
   schedule: {
     read: { any: "schedule.view_all", own: "schedule.view_own" },

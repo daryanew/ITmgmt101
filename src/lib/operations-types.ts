@@ -5,9 +5,9 @@ export function isAssignmentStatus(value: unknown): value is AssignmentStatus {
   return typeof value === "string" && assignmentStatuses.includes(value as AssignmentStatus);
 }
 
+// Telegram IDs are intentionally not part of team data (see docs/EMPLOYEE_MANAGEMENT.md).
 export type WorkerRecord = {
   id: string;
-  telegramId: string;
   displayName: string;
   isActive: boolean;
   createdAt: string;
@@ -19,6 +19,7 @@ export type AssignmentRecord = {
   description: string | null;
   status: AssignmentStatus;
   dueAt: string | null;
+  assigneeId: string;
   createdAt: string;
   assignee: {
     id: string;

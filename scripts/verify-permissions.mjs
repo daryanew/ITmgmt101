@@ -114,6 +114,25 @@ for (const specialization of ["SOUND_ENGINEERING", "LIGHTING_ENGINEERING", "OTHE
   check(`specialization ${specialization} is not a permission`, !ALL_PERMISSIONS.includes(specialization));
 }
 
+// --- Assignment progress status and account administration (unified workflow)
+check("assignment.updateStatus rule exists", Boolean(RECORD_ACCESS.assignment.updateStatus));
+check("WORKER updates status of own assignment", canAccessRecord(worker, "assignment", "updateStatus", worker.id));
+check("WORKER cannot update another worker's assignment status", !canAccessRecord(worker, "assignment", "updateStatus", otherWorkerId));
+check("WORKER cannot update status without owner", !canAccessRecord(worker, "assignment", "updateStatus", null));
+check("MANAGER updates status of any assignment", canAccessRecord(manager1, "assignment", "updateStatus", otherWorkerId));
+check("MANAGER updates status of an assignment created by another manager", canAccessRecord(manager2, "assignment", "updateStatus", otherWorkerId));
+for (const unknown of ["DIRECTOR", "", null, "worker"]) {
+  const label = JSON.stringify(unknown);
+  check(`unknown role ${label} cannot update assignment status (even own)`, !canAccessRecord({ id: "x", role: unknown }, "assignment", "updateStatus", "x"));
+  check(`unknown role ${label} cannot list assignments`, !hasPermission(unknown, "assignments.view_all") && !hasPermission(unknown, "assignments.view_own"));
+}
+check("WORKER cannot create assignments (assignments.manage)", !hasPermission("WORKER", "assignments.manage"));
+check("MANAGER can create assignments (assignments.manage)", hasPermission("MANAGER", "assignments.manage"));
+check("WORKER cannot register employees (users.manage)", !hasPermission("WORKER", "users.manage"));
+check("MANAGER can register employees (users.manage)", hasPermission("MANAGER", "users.manage"));
+check("WORKER cannot activate or deactivate employees", !hasPermission("WORKER", "employees.manage"));
+check("WORKER cannot see the worker list (employees.view)", !hasPermission("WORKER", "employees.view"));
+
 // --- Managers are identical and work on each other's records
 check(
   "both managers have identical permission sets",

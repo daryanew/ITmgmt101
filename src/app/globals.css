@@ -281,7 +281,7 @@ h1 {
 
 .module-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 13px;
 }
 
@@ -1023,6 +1023,92 @@ h1 {
   gap: 16px;
 }
 
+/* Unified Employee & Assignment workflow (small additions, existing styles). */
+.section-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.text-link,
+.panel-hint a,
+.assignment-assignee a {
+  color: #4a6942;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.text-link {
+  font-size: 12px;
+}
+
+.text-link:hover,
+.panel-hint a:hover,
+.assignment-assignee a:hover,
+.worker-link:hover strong {
+  color: #263d22;
+  text-decoration: underline;
+}
+
+.worker-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.panel-hint {
+  margin: -4px 0 16px;
+  line-height: 1.5;
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.summary-grid div {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fafbf8;
+}
+
+.summary-grid dt {
+  margin-bottom: 4px;
+  color: #64736a;
+  font-family: "DM Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.summary-grid dd {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 500;
+}
+
+.mono-text {
+  font-family: "DM Mono", monospace;
+  letter-spacing: 0.04em;
+}
+
+.assignment-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.status-final {
+  max-width: 180px;
+  margin: 0;
+  color: var(--muted);
+  font-weight: 500;
+}
+
 .checkbox-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1133,6 +1219,10 @@ h1 {
   .profile-grid,
   .checkbox-grid {
     grid-template-columns: 1fr;
+  }
+
+  .summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .button-primary,

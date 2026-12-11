@@ -77,7 +77,8 @@ npx.cmd prisma db push
 # 3. Harden the Supabase Data API (review the SQL first)
 npx.cmd prisma db execute --file prisma/sql/secure-data-api.sql --schema prisma/schema.prisma
 npx.cmd prisma db execute --file prisma/sql/secure-employee-profile.sql --schema prisma/schema.prisma
-npm.cmd run db:verify-security
+npx.cmd prisma db execute --file prisma/sql/secure-assignment.sql --schema prisma/schema.prisma
+npm.cmd run db:verify-security   # expected: 54/54 (5 tables)
 # 4. Optional demo data (development database only)
 npm.cmd run db:seed
 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file=.env prisma/demo-profiles.mjs          # preview
@@ -92,15 +93,10 @@ npm.cmd run dev:local
 2. Keep `DEV_AUTH_ENABLED="false"` in every deployed environment. Development sign-in also stays disabled because a production build sets `NODE_ENV=production`; this was verified with 59/59 checks.
 3. Review `prisma migrate diff` and confirm it only **adds** `EmployeeProfile`, plus `Assignment` if it is not yet present. Then run `prisma db push`. Never use `--accept-data-loss` or `--force-reset`.
 4. Apply `prisma/sql/secure-data-api.sql`, if not yet applied, and `prisma/sql/secure-employee-profile.sql`.
-5. **The `Assignment` table from `main` is not covered by these scripts.** Apply the same pattern:
-   ```sql
-   ALTER TABLE public."Assignment" ENABLE ROW LEVEL SECURITY;
-   REVOKE ALL ON TABLE public."Assignment" FROM anon, authenticated;
-   ```
-   Then add `"Assignment"` to `TABLES` in `scripts/verify-db-security.mjs`.
+5. Apply `prisma/sql/secure-assignment.sql` to protect the `Assignment` table from `main`. This was verified on Member 2's personal development database: 54/54 checks, see `docs/MAIN_INTEGRATION_ANALYSIS.md` section 5c. `scripts/verify-db-security.mjs` already includes `Assignment`.
 6. `db:verify-security` refuses to run unless `DATABASE_URL` matches `DEV_DATABASE_PROJECT_REF`. To verify the shared database, run it once with that variable set to the shared project ref in the current shell only, keeping `DEV_AUTH_ENABLED="false"`. Its write test runs inside a transaction that is always rolled back.
 
-Rollback scripts: `prisma/sql/rollback-secure-data-api.sql` and `prisma/sql/rollback-secure-employee-profile.sql`. They re-open Data API access and should only be used deliberately.
+Rollback scripts: `prisma/sql/rollback-secure-data-api.sql`, `prisma/sql/rollback-secure-employee-profile.sql` and `prisma/sql/rollback-secure-assignment.sql`. They re-open Data API access and should only be used deliberately.
 
 ## 5. Rules for every future module
 

@@ -18,7 +18,9 @@
 import { PrismaClient } from "@prisma/client";
 import { checkDevDatabase } from "../src/lib/dev/dev-environment.mjs";
 
-const TABLES = ["User", "AuthSession", "AuditEvent", "EmployeeProfile"];
+// Every application table. A new Prisma model must be added here together
+// with its RLS script (see prisma/sql/secure-*.sql).
+const TABLES = ["User", "AuthSession", "AuditEvent", "EmployeeProfile", "Assignment"];
 const PUBLIC_ROLES = ["anon", "authenticated"];
 const ALL_TABLE_PRIVILEGES = "SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN";
 const TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 };
@@ -26,7 +28,7 @@ const WRITE_TEST_ACTION = "security.verify.write-test";
 
 // Statements executed as the public roles. They never change data:
 // "WHERE false" matches no rows, and every transaction is rolled back anyway.
-const KEY_COLUMN = { User: "id", AuthSession: "id", AuditEvent: "id", EmployeeProfile: "userId" };
+const KEY_COLUMN = { User: "id", AuthSession: "id", AuditEvent: "id", EmployeeProfile: "userId", Assignment: "id" };
 const BLOCKED_OPERATIONS = [
   ["SELECT", (table) => `SELECT count(*)::int AS n FROM public."${table}"`],
   ["UPDATE", (table) => `UPDATE public."${table}" SET "${KEY_COLUMN[table]}" = "${KEY_COLUMN[table]}" WHERE false`],

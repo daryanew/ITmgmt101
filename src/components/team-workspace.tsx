@@ -1,16 +1,26 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import type { AssignmentRecord, WorkerRecord } from "@/lib/operations-types";
+import {
+  assignmentStatuses,
+  isAssignmentStatus,
+  type AssignmentRecord,
+  type AssignmentStatus,
+  type WorkerRecord,
+} from "@/lib/operations-types";
 
-const statusLabels = {
+const statusLabels: Record<AssignmentStatus, string> = {
   TODO: "To do",
   IN_PROGRESS: "In progress",
   DONE: "Done",
-} as const;
+};
+
+// Same limit as the Employee Management name validation.
+const DISPLAY_NAME_MAX = 80;
 
 async function getError(response: Response, fallback: string) {
-  const result: unknown = await response.json();
+  const result: unknown = await response.json().catch(() => null);
   if (
     typeof result === "object" &&
     result !== null &&
@@ -22,7 +32,13 @@ async function getError(response: Response, fallback: string) {
   return fallback;
 }
 
-export function TeamWorkspace() {
+type TeamWorkspaceProps = {
+  canRegister: boolean;
+  initialAssignee: string;
+  initialStatus: AssignmentStatus | "";
+};
+
+export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: TeamWorkspaceProps) {
   const [workers, setWorkers] = useState<WorkerRecord[]>([]);
   const [assignments, setAssignments] = useState<AssignmentRecord[]>([]);
   const [displayName, setDisplayName] = useState("");
@@ -31,13 +47,20 @@ export function TeamWorkspace() {
   const [description, setDescription] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
   const [dueAt, setDueAt] = useState("");
+  const [filterAssignee, setFilterAssignee] = useState(initialAssignee);
+  const [filterStatus, setFilterStatus] = useState<AssignmentStatus | "">(initialStatus);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const activeWorkers = workers.filter((worker) => worker.isActive);
+  const visibleAssignments = assignments.filter(
+    (assignment) =>
+      (!filterAssignee || assignment.assignee.id === filterAssignee) &&
+      (!filterStatus || assignment.status === filterStatus),
+  );
 
   const reload = useCallback(async () => {
-    setError("");
     try {
       const [teamResponse, assignmentsResponse] = await Promise.all([
         fetch("/api/team"),
@@ -73,6 +96,7 @@ export function TeamWorkspace() {
     event.preventDefault();
     setSaving(true);
     setError("");
+    setNotice("");
     try {
       const response = await fetch("/api/team", {
         method: "POST",
@@ -80,6 +104,8 @@ export function TeamWorkspace() {
         body: JSON.stringify({ displayName, telegramId }),
       });
       if (!response.ok) throw new Error(await getError(response, "Could not add worker."));
+      const result = (await response.json()) as { worker: { displayName: string; telegramIdLast4: string } };
+      setNotice(`${result.worker.displayName} was registered (Telegram ID ${result.worker.telegramIdLast4}).`);
       setDisplayName("");
       setTelegramId("");
       await reload();
@@ -91,7 +117,13 @@ export function TeamWorkspace() {
   }
 
   async function changeWorkerStatus(worker: WorkerRecord) {
+    const action = worker.isActive ? "Deactivate" : "Reactivate";
+    const consequence = worker.isActive
+      ? "They will be signed out everywhere. Their assignments are kept."
+      : "They will need to sign in again.";
+    if (!window.confirm(`${action} ${worker.displayName}? ${consequence}`)) return;
     setError("");
+    setNotice("");
     try {
       const response = await fetch(`/api/team/${worker.id}`, {
         method: "PATCH",
@@ -109,6 +141,7 @@ export function TeamWorkspace() {
     event.preventDefault();
     setSaving(true);
     setError("");
+    setNotice("");
     try {
       const response = await fetch("/api/assignments", {
         method: "POST",
@@ -129,9 +162,26 @@ export function TeamWorkspace() {
     }
   }
 
+  async function updateStatus(assignment: AssignmentRecord, status: AssignmentStatus) {
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch(`/api/assignments/${assignment.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status, expectedStatus: assignment.status }),
+      });
+      if (!response.ok) throw new Error(await getError(response, "Could not update assignment."));
+    } catch (updateError) {
+      setError(updateError instanceof Error ? updateError.message : "Could not update assignment.");
+    }
+    await reload();
+  }
+
   return (
     <>
       {error && <p className="form-error workspace-error" role="alert">{error}</p>}
+      {notice && <p className="notice workspace-error" role="status">{notice}</p>}
       <div className="workspace-grid">
         <section className="workspace-panel" aria-labelledby="team-heading">
           <div className="section-heading">
@@ -141,33 +191,39 @@ export function TeamWorkspace() {
             </div>
             <span className="count-label">{activeWorkers.length} active</span>
           </div>
-          <form className="workspace-form" onSubmit={addWorker}>
-            <h3>Add a team member</h3>
-            <label>
-              Display name
-              <input
-                autoComplete="name"
-                maxLength={100}
-                onChange={(event) => setDisplayName(event.target.value)}
-                required
-                value={displayName}
-              />
-            </label>
-            <label>
-              Numeric Telegram user ID
-              <input
-                inputMode="numeric"
-                onChange={(event) => setTelegramId(event.target.value)}
-                pattern="[1-9][0-9]{0,19}"
-                required
-                value={telegramId}
-              />
-            </label>
-            <p className="form-hint">A numeric Telegram user ID is required; usernames are not unique.</p>
-            <button className="primary-button" disabled={saving} type="submit">
-              Add worker
-            </button>
-          </form>
+          <p className="form-hint panel-hint">
+            Profiles, specializations and account status are managed in the{" "}
+            <Link href="/employees">employee directory</Link>.
+          </p>
+          {canRegister && (
+            <form className="workspace-form" onSubmit={addWorker}>
+              <h3>Add a team member</h3>
+              <label>
+                Display name
+                <input
+                  autoComplete="name"
+                  maxLength={DISPLAY_NAME_MAX}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                  required
+                  value={displayName}
+                />
+              </label>
+              <label>
+                Numeric Telegram user ID
+                <input
+                  inputMode="numeric"
+                  onChange={(event) => setTelegramId(event.target.value)}
+                  pattern="[1-9][0-9]{0,19}"
+                  required
+                  value={telegramId}
+                />
+              </label>
+              <p className="form-hint">A numeric Telegram user ID is required; usernames are not unique.</p>
+              <button className="primary-button" disabled={saving} type="submit">
+                Add worker
+              </button>
+            </form>
+          )}
           {loading ? (
             <p className="empty-state">Loading team…</p>
           ) : workers.length === 0 ? (
@@ -177,8 +233,10 @@ export function TeamWorkspace() {
               {workers.map((worker) => (
                 <li className="worker-row" key={worker.id}>
                   <div>
-                    <strong>{worker.displayName}</strong>
-                    <span>Telegram ID {worker.telegramId}</span>
+                    <Link className="worker-link" href={`/employees/${worker.id}`}>
+                      <strong>{worker.displayName}</strong>
+                    </Link>
+                    <span>{worker.isActive ? "Active" : "Inactive"}</span>
                   </div>
                   <button
                     className="text-button"
@@ -199,7 +257,11 @@ export function TeamWorkspace() {
               <p className="eyebrow">WORKFLOW</p>
               <h2 id="assignments-heading">Assignments</h2>
             </div>
-            <span className="count-label">{assignments.length} total</span>
+            <span className="count-label">
+              {visibleAssignments.length === assignments.length
+                ? `${assignments.length} total`
+                : `${visibleAssignments.length} of ${assignments.length}`}
+            </span>
           </div>
           <form className="workspace-form" onSubmit={createAssignment}>
             <h3>Create an assignment</h3>
@@ -248,20 +310,52 @@ export function TeamWorkspace() {
               Create assignment
             </button>
           </form>
+
+          <div className="assignment-filters" role="group" aria-label="Filter assignments">
+            <label className="status-control">
+              <span>Assignee</span>
+              <select onChange={(event) => setFilterAssignee(event.target.value)} value={filterAssignee}>
+                <option value="">All team members</option>
+                {workers.map((worker) => (
+                  <option key={worker.id} value={worker.id}>
+                    {worker.displayName}{worker.isActive ? "" : " (inactive)"}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="status-control">
+              <span>Status</span>
+              <select
+                onChange={(event) => setFilterStatus(isAssignmentStatus(event.target.value) ? event.target.value : "")}
+                value={filterStatus}
+              >
+                <option value="">All statuses</option>
+                {assignmentStatuses.map((status) => (
+                  <option key={status} value={status}>{statusLabels[status]}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+
           {loading ? (
             <p className="empty-state">Loading assignments…</p>
           ) : assignments.length === 0 ? (
             <p className="empty-state">No assignments yet.</p>
+          ) : visibleAssignments.length === 0 ? (
+            <p className="empty-state">No assignments match these filters.</p>
           ) : (
             <div className="assignment-list">
-              {assignments.map((assignment) => (
+              {visibleAssignments.map((assignment) => (
                 <article className="assignment-card" key={assignment.id}>
                   <div className="assignment-copy">
                     <span className={`status-pill status-${assignment.status.toLowerCase()}`}>
                       {statusLabels[assignment.status]}
                     </span>
                     <h3>{assignment.title}</h3>
-                    <p className="assignment-assignee">{assignment.assignee.displayName}</p>
+                    <p className="assignment-assignee">
+                      <Link href={`/employees/${assignment.assignee.id}`}>{assignment.assignee.displayName}</Link>
+                      {!assignment.assignee.isActive && " (inactive)"}
+                    </p>
                     {assignment.description && <p>{assignment.description}</p>}
                     {assignment.dueAt && (
                       <p className="assignment-due">
@@ -269,6 +363,22 @@ export function TeamWorkspace() {
                       </p>
                     )}
                   </div>
+                  <label className="status-control">
+                    <span>Status</span>
+                    <select
+                      aria-label={`Status for ${assignment.title}`}
+                      value={assignment.status}
+                      onChange={(event) => {
+                        if (isAssignmentStatus(event.target.value)) {
+                          void updateStatus(assignment, event.target.value);
+                        }
+                      }}
+                    >
+                      {assignmentStatuses.map((status) => (
+                        <option key={status} value={status}>{statusLabels[status]}</option>
+                      ))}
+                    </select>
+                  </label>
                 </article>
               ))}
             </div>

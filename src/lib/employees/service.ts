@@ -6,12 +6,12 @@
 // database. Never pass user IDs, roles or owners taken from the client.
 
 import { NextResponse } from "next/server";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { AuthorizationError, authorizationErrorResponse, recordAudit, type AuthenticatedUser } from "@/lib/auth/authorize";
 import { canAccessRecord, hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/prisma";
 import { toEmployeeDto, type EmployeeDto } from "./dto";
-import type { DirectoryFilters, EmployeeProfileUpdate } from "./validation";
+import { maskTelegramId, type DirectoryFilters, type EmployeeProfileUpdate, type EmployeeRegistration } from "./validation";
 
 export const DIRECTORY_PAGE_SIZE = 50;
 const TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
@@ -227,6 +227,70 @@ export async function setEmployeeActive(
     const fresh = await tx.user.findUniqueOrThrow({ where: { id: target.id }, select: EMPLOYEE_SELECT });
     return { employee: toEmployeeDto(fresh, { includeManagerNotes: true }), changed: true, sessionsRevoked: revoked.count };
   }, TRANSACTION_OPTIONS);
+}
+
+/**
+ * Registers a new employee account from a numeric Telegram ID (account
+ * administration, `users.manage`). Registration always creates an active
+ * WORKER; managers are provisioned by a separate administrative process.
+ * The full Telegram ID is never written to the audit log or returned.
+ */
+export async function registerEmployee(
+  actor: Viewer,
+  input: EmployeeRegistration,
+): Promise<{ employee: EmployeeDto; telegramIdLast4: string }> {
+  if (!hasPermission(actor.role, "users.manage")) forbidden();
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: { telegramId: input.telegramId, displayName: input.displayName, role: "WORKER" },
+        select: EMPLOYEE_SELECT,
+      });
+      await recordAudit(tx, actor, {
+        action: "employee.register",
+        entityType: "User",
+        entityId: created.id,
+        metadata: { role: "WORKER", displayName: created.displayName },
+      });
+      return {
+        employee: toEmployeeDto(created, { includeManagerNotes: canSeeManagerNotes(actor) }),
+        telegramIdLast4: maskTelegramId(input.telegramId),
+      };
+    }, TRANSACTION_OPTIONS);
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      // Do not reveal who owns the Telegram ID.
+      throw new EmployeeOperationError(409, "A user with this Telegram ID already exists.");
+    }
+    throw error;
+  }
+}
+
+/** Account details for account administrators only: a masked Telegram ID. */
+export async function getEmployeeAccount(
+  viewer: Viewer,
+  userId: string,
+): Promise<{ telegramIdMasked: string } | null> {
+  if (!hasPermission(viewer.role, "users.manage")) return null;
+  const row = await prisma.user.findUnique({ where: { id: userId }, select: { telegramId: true } });
+  return row ? { telegramIdMasked: maskTelegramId(row.telegramId) } : null;
+}
+
+export type TeamWorker = { id: string; displayName: string; isActive: boolean; createdAt: string };
+
+/**
+ * All WORKER accounts for assignment allocation (GET /api/team and the
+ * Assignments page). No Telegram IDs and no profile data.
+ */
+export async function listTeamWorkers(viewer: Viewer): Promise<TeamWorker[]> {
+  if (!hasPermission(viewer.role, "employees.view")) forbidden();
+  const rows = await prisma.user.findMany({
+    where: { role: "WORKER" },
+    select: { id: true, displayName: true, isActive: true, createdAt: true },
+    orderBy: [{ isActive: "desc" }, { displayName: "asc" }],
+  });
+  return rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
 }
 
 /** Maps authorization and business-rule errors to JSON responses; null for anything else. */

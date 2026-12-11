@@ -1,8 +1,26 @@
+import Link from "next/link";
+import type { AssignmentSummary } from "@/lib/assignments/service";
 import type { EmployeeDto } from "@/lib/employees/dto";
 import { RoleBadge, SpecializationChips, StatusBadge } from "./badges";
 
+type EmployeeProfileViewProps = {
+  employee: EmployeeDto;
+  /** Task counts by status; null when the viewer may not see them. */
+  assignmentSummary?: AssignmentSummary | null;
+  /** Where the full assignment list for this employee can be opened. */
+  assignmentsHref?: string | null;
+  /** Account administration data; only for viewers with users.manage. */
+  account?: { telegramIdMasked: string } | null;
+};
+
+const SUMMARY_ITEMS = [
+  { key: "TODO", label: "To do" },
+  { key: "IN_PROGRESS", label: "In progress" },
+  { key: "DONE", label: "Done" },
+] as const;
+
 /** Read-only profile. `managerNotes` exists on the DTO only for managers. */
-export function EmployeeProfileView({ employee }: { employee: EmployeeDto }) {
+export function EmployeeProfileView({ employee, assignmentSummary, assignmentsHref, account }: EmployeeProfileViewProps) {
   const showNotes = Object.prototype.hasOwnProperty.call(employee, "managerNotes");
 
   return (
@@ -55,10 +73,48 @@ export function EmployeeProfileView({ employee }: { employee: EmployeeDto }) {
         </section>
       )}
 
-      <section className="profile-section">
-        <h2>Workload</h2>
-        <p className="muted-text">Statistics will appear when the assignment module is connected.</p>
-      </section>
+      {assignmentSummary && (
+        <section className="profile-section">
+          <div className="section-title-row">
+            <h2>Assignment Summary</h2>
+            {assignmentsHref && assignmentSummary.total > 0 && (
+              <Link className="text-link" href={assignmentsHref}>
+                View assignments
+              </Link>
+            )}
+          </div>
+          <p className="section-hint">Number of assigned tasks by status. Task counts are not a measure of workload.</p>
+          {assignmentSummary.total === 0 ? (
+            <p className="muted-text">No assignments yet.</p>
+          ) : (
+            <dl className="summary-grid">
+              {SUMMARY_ITEMS.map((item) => (
+                <div key={item.key}>
+                  <dt>{item.label}</dt>
+                  <dd>{assignmentSummary[item.key]}</dd>
+                </div>
+              ))}
+              <div>
+                <dt>Total</dt>
+                <dd>{assignmentSummary.total}</dd>
+              </div>
+            </dl>
+          )}
+        </section>
+      )}
+
+      {account && (
+        <section className="profile-section">
+          <h2>Account</h2>
+          <p className="section-hint">Visible to account administrators only.</p>
+          <dl className="profile-grid">
+            <div>
+              <dt>Telegram user ID</dt>
+              <dd className="mono-text">{account.telegramIdMasked}</dd>
+            </div>
+          </dl>
+        </section>
+      )}
     </div>
   );
 }

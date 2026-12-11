@@ -49,11 +49,29 @@ Record-level rules are listed in `RECORD_ACCESS` in `permissions.ts`, with read 
 | Resource | `read` | write actions |
 |---|---|---|
 | `employeeProfile` | `employees.view` or own + `employees.view_own` (owner = the employee's `User.id`) | `manage` (`employees.manage`) |
-| `assignment` | `assignments.view_all` or own + `assignments.view_own` | `manage` (`assignments.manage`), `respond` (own + `assignments.respond_own`) |
+| `assignment` | `assignments.view_all` or own + `assignments.view_own` (owner = `Assignment.assigneeId`) | `manage` (`assignments.manage`), `respond` (own + `assignments.respond_own`), `updateStatus` (`assignments.manage`, or own + `assignments.respond_own`) |
 | `schedule` | `schedule.view_all` or own + `schedule.view_own` | `manage` (`schedule.manage`) |
 | `equipment` | `equipment.view_all` or own + `equipment.view_own` | `manage` (`equipment.manage`) |
 | `workload` | `workload.view_all` or own + `workload.view_own` | `manage` (`workload.manage`) |
 | `workCompletion` | `work_completion.view_all` or own + `work_completion.view_own` | `submit` (own + `work_completion.submit_own`), `manage` (`work_completion.manage`) |
+
+### Implemented routes and their permissions
+
+| Route | Permission / rule | Audit action |
+|---|---|---|
+| `GET /api/employees` | `employees.view` | — |
+| `POST /api/employees` (register) | `users.manage` | `employee.register` |
+| `GET /api/employees/[userId]` | `employeeProfile.read` (own or `employees.view`) | — |
+| `PATCH /api/employees/[userId]` | `employeeProfile.manage` | `employee.profile.update` |
+| `POST /api/employees/[userId]/status` | `employeeProfile.manage` (`setEmployeeActive`) | `employee.activate` / `employee.deactivate` |
+| `GET /api/team` | `employees.view` (no Telegram IDs) | — |
+| `POST /api/team` (register, compatibility) | `users.manage` (`registerEmployee`) | `employee.register` |
+| `PATCH /api/team/[id]` (compatibility, workers only) | `employees.manage` (`setEmployeeActive`) | `employee.activate` / `employee.deactivate` |
+| `GET /api/assignments` | `assignments.view_all`, or `assignments.view_own` filtered to the signed-in user | — |
+| `POST /api/assignments` | `assignments.manage`; assignee must be an active WORKER | `assignment.create` |
+| `PATCH /api/assignments/[id]` | `assignment.updateStatus` (owner from the database) + transition rules | `assignment.status_change` |
+
+All `POST`/`PATCH` routes also call `rejectCrossOriginRequest` (matching `Origin`, JSON body only).
 
 ## Mandatory rules for every business endpoint
 
@@ -94,7 +112,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 }
 ```
 
-(`Assignment` does not exist yet; the example only shows the pattern.)
+(The example shows the pattern for a future accept/decline action; the current `Assignment` model uses `assigneeId` and has no `ACCEPTED`/`DECLINED` status. The implemented status endpoint is in `src/lib/assignments/service.ts`.)
 
 ## Review checklist for pull requests
 
@@ -108,4 +126,4 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
 ## Tests
 
-`npm run verify:permissions` (Windows PowerShell: `npm.cmd run verify:permissions`) checks the permission matrix, deny-by-default, read/write separation and ownership rules. Node.js 22.18 or later is required for this script.
+`npm run verify:permissions` (Windows PowerShell: `npm.cmd run verify:permissions`) checks the permission matrix, deny-by-default, read/write separation and ownership rules. `npm run verify:assignments` checks assignment validation, status transitions and the security properties of the assignment service. Node.js 22.18 or later is required for these scripts.
