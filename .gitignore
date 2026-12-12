@@ -7,4 +7,7 @@ coverage
 .env.*
 !.env.example
 *.tsbuildinfo
+e2e/.auth
+test-results
+playwright-report
 next-env.d.ts
