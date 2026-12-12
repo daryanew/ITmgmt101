@@ -29,7 +29,9 @@
     "db:scheduling:run": "node --env-file=.env scripts/db-scheduling-run.mjs",
     "db:scheduling:backup": "node --env-file=.env scripts/db-scheduling-backup.mjs",
     "db:scheduling:verify": "node --env-file=.env scripts/verify-db-scheduling.mjs",
-    "db:scheduling:integrity": "node --env-file=.env scripts/verify-db-scheduling-integrity.mjs"
+    "db:scheduling:integrity": "node --env-file=.env scripts/verify-db-scheduling-integrity.mjs",
+    "verify:deactivation": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-deactivation.mjs",
+    "db:deactivation:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-deactivation-db.mjs"
   },
   "dependencies": {
     "@prisma/client": "^6.19.0",

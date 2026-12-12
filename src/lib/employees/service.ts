@@ -10,6 +10,7 @@ import { Prisma } from "@prisma/client";
 import { AuthorizationError, authorizationErrorResponse, recordAudit, type AuthenticatedUser } from "@/lib/auth/authorize";
 import { canAccessRecord, hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/prisma";
+import { blockerDetails, loadDeactivationImpact, type DeactivationImpact } from "@/lib/scheduling/deactivation";
 import { toEmployeeDto, type EmployeeDto } from "./dto";
 import { maskTelegramId, usernameSearchTerm, type DirectoryFilters, type EmployeeProfileUpdate, type EmployeeRegistration } from "./validation";
 
@@ -19,11 +20,15 @@ const TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
 /** Business-rule failure (bad request, missing record, conflict). */
 export class EmployeeOperationError extends Error {
   readonly status: 400 | 404 | 409;
+  readonly code?: "DEACTIVATION_BLOCKED";
+  readonly details?: ReturnType<typeof blockerDetails>;
 
-  constructor(status: 400 | 404 | 409, message: string) {
+  constructor(status: 400 | 404 | 409, message: string, extra?: { code: "DEACTIVATION_BLOCKED"; details: ReturnType<typeof blockerDetails> }) {
     super(message);
     this.name = "EmployeeOperationError";
     this.status = status;
+    this.code = extra?.code;
+    this.details = extra?.details;
   }
 }
 
@@ -228,6 +233,19 @@ export async function setEmployeeActive(
       }
     }
 
+    // D9/N5: open work blocks deactivation. Nothing is cancelled for the manager.
+    // Read after the FOR UPDATE above, which every work-creating path conflicts with.
+    if (!isActive) {
+      const impact = await loadDeactivationImpact(tx, target.id, Date.now());
+      if (impact.blocked) {
+        throw new EmployeeOperationError(
+          409,
+          `This employee still has ${impact.total} open assignment(s). Complete, reassign or cancel them before deactivating.`,
+          { code: "DEACTIVATION_BLOCKED", details: blockerDetails(impact) },
+        );
+      }
+    }
+
     await tx.user.update({ where: { id: target.id }, data: { isActive } });
     const revoked = await tx.authSession.deleteMany({ where: { userId: target.id } });
 
@@ -241,6 +259,15 @@ export async function setEmployeeActive(
     const fresh = await tx.user.findUniqueOrThrow({ where: { id: target.id }, select: EMPLOYEE_SELECT });
     return { employee: toEmployeeDto(fresh, { includeManagerNotes: true }), changed: true, sessionsRevoked: revoked.count };
   }, TRANSACTION_OPTIONS);
+}
+
+/** What would block deactivating this employee right now (read only, employees.manage). */
+export async function getDeactivationImpact(actor: Viewer, userId: string): Promise<DeactivationImpact> {
+  if (!hasPermission(actor.role, "employees.manage")) forbidden();
+  const target = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
+  if (!target) throw new EmployeeOperationError(404, "Employee not found.");
+  if (!canAccessRecord(actor, "employeeProfile", "manage", target.id)) forbidden();
+  return loadDeactivationImpact(prisma, target.id, Date.now());
 }
 
 /**
@@ -312,7 +339,8 @@ export function employeeErrorResponse(error: unknown): NextResponse | null {
   const denied = authorizationErrorResponse(error);
   if (denied) return denied;
   if (error instanceof EmployeeOperationError) {
-    return NextResponse.json({ error: error.message }, { status: error.status });
+    const body = error.code ? { error: error.message, code: error.code, details: error.details } : { error: error.message };
+    return NextResponse.json(body, { status: error.status });
   }
   return null;
 }
