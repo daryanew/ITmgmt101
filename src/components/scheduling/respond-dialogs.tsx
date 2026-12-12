@@ -17,7 +17,8 @@ export const sendAccept = (action: ActionState, target: Target) =>
     (result) => (result.lateAcceptance ? "Accepted. It is recorded as a late acceptance; there is no penalty." : "Accepted."),
   );
 
-export function DeclineDialog({ target, withdrawal, late, onBehalf, action, onClose }: { target: Target; withdrawal: boolean; late: boolean; onBehalf?: boolean; action: ActionState; onClose: () => void }) {
+export function DeclineDialog({ target: latest, withdrawal, late, onBehalf, action, onClose }: { target: Target; withdrawal: boolean; late: boolean; onBehalf?: boolean; action: ActionState; onClose: () => void }) {
+  const [target] = useState(latest); // what the employee saw when choosing to answer
   const [reasonCode, setCode] = useState("");
   const [comment, setComment] = useState("");
 

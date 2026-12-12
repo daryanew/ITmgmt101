@@ -295,7 +295,8 @@ function AssignmentRow({ row }: { row: ShiftAssignmentRow }) {
   );
 }
 
-function RequirementsDialog({ shift, onClose }: { shift: Shift; onClose: () => void }) {
+function RequirementsDialog({ shift: latest, onClose }: { shift: Shift; onClose: () => void }) {
+  const [shift] = useState(latest); // version of the rows being edited
   const action = useAction();
   const [rows, setRows] = useState<Requirement[]>(shift.requirements);
   async function submit(event: FormEvent) {

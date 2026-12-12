@@ -299,7 +299,7 @@ function Transport({ data, action }: { data: AssignmentDetail; action: ActionSta
 }
 
 function TimingDialog({ data, endOnly, action, onClose }: { data: AssignmentDetail; endOnly: boolean; action: ActionState; onClose: () => void }) {
-  const a = data.assignment;
+  const [a] = useState(data.assignment); // version of the values being edited
   const fields = endOnly
     ? (["endOffsetMinutes", "travelAfterMinutes"] as const)
     : (["startOffsetMinutes", "endOffsetMinutes", "travelBeforeMinutes", "travelAfterMinutes"] as const);

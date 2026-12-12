@@ -40,7 +40,10 @@ export function RequirementRows({ rows, onChange }: { rows: Requirement[]; onCha
 }
 
 /** Creates a shift, or edits everything about one except its times and requirements. */
-export function ShiftForm({ shift, onDone }: { shift?: Shift; onDone?: () => void }) {
+export function ShiftForm({ shift: latest, onDone }: { shift?: Shift; onDone?: () => void }) {
+  // The fields show the shift as it was opened, so its version is what gets sent:
+  // a change made elsewhere meanwhile is refused instead of overwritten.
+  const [shift] = useState(latest);
   const router = useRouter();
   const action = useAction();
   const [title, setTitle] = useState(shift?.title ?? "");

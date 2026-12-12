@@ -166,6 +166,8 @@ export function ScheduleBoard({ initialView, initialDate, canManage }: { initial
               <div className="calendar">
                 <FullCalendar
                   allDaySlot={false}
+                  // The cell is read by its day number and events, as shown.
+                  dayCellDidMount={(cell) => cell.el.removeAttribute("aria-labelledby")}
                   dayMaxEvents={4}
                   displayEventEnd
                   eventDisplay="block"

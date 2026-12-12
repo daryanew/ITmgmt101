@@ -48,6 +48,8 @@ export function Reschedule({ shiftId }: { shiftId: string }) {
 function Form({ shift }: { shift: Shift }) {
   const rows = useData<{ assignments: ShiftAssignmentRow[] }>(`/api/shifts/${shift.id}/assignments`);
   const names = Object.fromEntries((rows.data?.assignments ?? []).map((r) => [r.assignment.id, r.assignment.assigneeName ?? ""]));
+  // The version and times the fields were filled from.
+  const [base, setBase] = useState(shift);
   const [startsAt, setStartsAt] = useState(isoToInput(shift.startsAt));
   const [endsAt, setEndsAt] = useState(isoToInput(shift.endsAt));
   const [reason, setReason] = useState("");
@@ -55,7 +57,7 @@ function Form({ shift }: { shift: Shift }) {
   const [problem, setProblem] = useState("");
   const action = useAction();
 
-  const body = () => ({ startsAt: inputToIso(startsAt), endsAt: inputToIso(endsAt), expectedVersion: shift.version });
+  const body = () => ({ startsAt: inputToIso(startsAt), endsAt: inputToIso(endsAt), expectedVersion: base.version });
   const edit = (set: (value: string) => void) => (value: string) => {
     set(value);
     setPreview(null);
@@ -74,11 +76,18 @@ function Form({ shift }: { shift: Shift }) {
     if (result) setPreview(result);
   }
 
+  const reload = (current: Shift) => {
+    setBase(current);
+    setStartsAt(isoToInput(current.startsAt));
+    setEndsAt(isoToInput(current.endsAt));
+    setPreview(null);
+  };
+
   async function apply() {
     if (!preview) return;
     const done = await action.run(
       () =>
-        api.post(`/api/shifts/${shift.id}/reschedule`, {
+        api.post<{ shift: Shift }>(`/api/shifts/${shift.id}/reschedule`, {
           ...body(),
           previewFingerprint: preview.previewFingerprint,
           ...(preview.longDurationAckRequired ? { longDurationAckReason: reason } : {}),
@@ -87,7 +96,10 @@ function Form({ shift }: { shift: Shift }) {
     );
     // Applied or refused, this preview no longer describes the shift.
     setPreview(null);
-    if (done) setReason("");
+    if (done) {
+      setReason("");
+      reload(done.shift);
+    }
   }
 
   return (
@@ -101,6 +113,14 @@ function Form({ shift }: { shift: Shift }) {
         <EmptyState>This shift is cancelled.</EmptyState>
       ) : (
         <div className="stack">
+          {shift.version !== base.version && !action.pending && (
+            <div className="stale-box" role="alert">
+              <span>This shift was changed since you opened the page.</span>
+              <button className="button-secondary" onClick={() => reload(shift)} type="button">
+                Load the current times
+              </button>
+            </div>
+          )}
           <Panel title="New times">
             <form className="stack" onSubmit={check}>
               <div className="form-grid">

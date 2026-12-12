@@ -116,3 +116,9 @@ a.item:hover, .item-link:hover { border-color: #9aa89d; }
 
 /* Inside Telegram the visible height is smaller than the browser's. */
 html[data-telegram="true"] .page-shell { min-height: var(--tg-viewport-stable-height, 100vh); }
+
+/* Small or faint text of the base styles, darkened to at least 4.5:1. */
+.page-footer, .page-footer span, .module-index { color: #5c6861; }
+.module-status:not(.module-status-live) { color: #4d5a53; }
+.status-cancelled { color: #565656; }
+.calendar .fc-day-other .fc-daygrid-day-top { opacity: 0.75; }
