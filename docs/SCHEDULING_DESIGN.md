@@ -1938,3 +1938,9 @@ response fields are unchanged; new data is added beside them.
 The action flags come from the lifecycle policy (`scheduling/actions.ts`). They only hide or show controls; every
 write is still checked again by the existing services. The offline check "no application code reads audit records"
 now allows exactly one reader, `scheduling/view-service.ts`, and checks that history needs `audit.view`.
+
+### 23.34 User interface (2026-12-13)
+
+The manager and employee screens are implemented; see `SCHEDULING_UI_PLAN.md` §11. They add no business rule:
+allowed actions come from the server (§23.33) and every write goes through the existing services. N9 and N11
+reasons are shown only in the manager history; their input fields say that managers will read them.

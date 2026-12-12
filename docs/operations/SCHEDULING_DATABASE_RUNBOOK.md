@@ -493,3 +493,18 @@ mode 94 s; local package mode 103 s. Per suite at 20 rounds: shifts 19 min to 14
 scheduled assignments 16 min to 7 s, responses 14 min to 8 s; the lock test stays near 70 s because of its fixed
 holds. Sensitivity check: weakening the assignee lock in acceptance to shared was caught locally, both
 overlapping acceptances succeeding with no blocking observed.
+
+## 12. Browser tests
+
+```
+npm.cmd run test:e2e                              recreate local databases, build, run Playwright
+npm.cmd run test:e2e -- --no-build                reuse the current build
+```
+
+- Needs the local PostgreSQL of §11 and `npx playwright install chromium` once.
+- Data goes only to the disposable database `iosis_rollback_test`; `playwright.config.ts` refuses any other
+  target. Sessions of synthetic users are inserted directly. `.env` is not read and no sign-in guard is changed.
+- One worker, no retries. The files share their records, so run the whole suite, not one file alone.
+- The server uses port 3120. Screenshots are written to `e2e/screenshots` (not committed).
+- A build made by this command and one made for another database are interchangeable; do not build while a
+  server from the same folder is running.

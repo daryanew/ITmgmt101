@@ -157,3 +157,49 @@ local commits and a report. U5 can move before U2 if employees need it first.
 3. Bottom tab bar for employees on phones.
 4. Package order: manager first (proposed) or employee first.
 5. Interface language: English only, as today.
+
+## 11. Implementation result (2026-12-13)
+
+The full approved scope (G1-G11 and all four packages) is implemented on
+`feature/employee-workload-management`, committed locally and not pushed. The shared database is not migrated, so
+these screens work only against a database that has the scheduling migrations.
+
+| Who | Page | Purpose |
+|---|---|---|
+| Manager | `/schedule` | Month, week, day and list; filters; staffing flags |
+| Manager | `/schedule/new`, `/schedule/[shiftId]` | Create; details, requirements, Team Lead, cancel, long-shift acknowledgement |
+| Manager | `/schedule/[shiftId]/add`, `/reschedule` | Recommendations and batch assignment; preview and apply new times |
+| Manager | `/schedule/assignments/[assignmentId]` | Answers on behalf, progress, conflicts and decisions, transport, timing, reassign, cancel, history |
+| Manager | `/workload`, `/availability` | Team workload; team time off |
+| Manager | `/employees/[userId]` | Adds upcoming shifts and time off; the edit page lists what blocks deactivation |
+| Employee | `/` | Needs your answer, next shift, legacy tasks |
+| Employee | `/my/schedule`, `/my/assignments/[assignmentId]` | Upcoming and past; one assignment with actions, blockers and crew |
+| Employee | `/my/availability`, `/my/workload` | Own time off; own planned time |
+
+Libraries: TanStack Query (loading, refresh on focus, reload after writes, no retries), FullCalendar 6 (MIT) for
+month, week and day, Playwright and axe-core for browser tests. The calendar runs in "UTC" and is given Tashkent
+wall-clock strings, so the device time zone never applies.
+
+Behaviour worth knowing:
+
+- Edit forms send the version they were opened with. If someone else saved meanwhile, the server refuses and the
+  newer data is loaded; nothing is overwritten.
+- After a lost connection the screen says the result is unknown, reloads, and does not send again by itself.
+- A signed-out visitor who opens `/my/assignments/[id]` is sent to sign-in and then lands on the home page, not
+  on the assignment. Keeping the address across sign-in needs a change to the sign-in flow and is not done.
+
+## 12. Telegram Mini App: manual acceptance on a phone (not yet done)
+
+Desktop browser emulation cannot prove the Mini App. Before claiming support, check in the Telegram client on a
+real phone (Android and iOS if possible), with the app opened from the bot:
+
+1. Sign-in succeeds and the home page fills the screen (no half-height view).
+2. The bottom tabs are fully visible above the system gesture area and do not cover buttons.
+3. Accept, decline (with reason), withdraw and progress work; the result message is visible.
+4. The keyboard does not hide the field being typed in (time off, decline comment).
+5. Date and time fields open the native picker and save Tashkent times.
+6. Dialogs can be scrolled and closed.
+7. Leaving Telegram and returning reloads the data.
+8. Light and dark Telegram themes stay readable (the app is light only).
+
+Telegram Web is not claimed: the session cookie inside its frame has not been verified.
