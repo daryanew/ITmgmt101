@@ -104,7 +104,7 @@ check("employee schedule: that person's rows with their shifts", schedule.assign
 
 db.add("employeeUnavailability", { id: "u1", userId: "w2", startsAt: at(2, 8), endsAt: at(2, 9), reason: "SICK", note: "n" });
 const team = await views.listTeamAvailability(M, { from: at(1, 0), to: at(9, 0) });
-check("team availability: records with names", team.unavailability.length === 1 && team.names.w2 === "Name w2" && !team.truncated);
+check("team availability: records with names", team.unavailability.length === 1 && team.names.w2 === "Name w2" && team.nextCursor === null);
 check("team availability: range is required and limited", (await code(() => views.listTeamAvailability(M, { from: null, to: at(1, 0) }))) === "VALIDATION_FAILED" && (await code(() => views.listTeamAvailability(M, { from: at(1, 0), to: new Date(at(1, 0).getTime() + 93 * 24 * H) }))) === "VALIDATION_FAILED");
 
 const staffing = await views.listShiftStaffing(M, [{ id: "s1", headcount: 3, requirements: [{ specialization: SOUND, quantity: 2 }] }]);

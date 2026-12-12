@@ -64,4 +64,18 @@ await runDbSuite({ tag: "views", title: "UI read view" }, async (h) => {
   check("H shift list: unknown include 400", (await get("/api/shifts?include=notes", m1.id)).body.code === "VALIDATION_FAILED");
   check("H team availability: scope with a user 400", (await get(`/api/availability?scope=team&userId=${w2.id}&from=2031-07-09T00:00:00Z&to=2031-07-12T00:00:00Z`, m1.id)).status === 400);
   check("H team availability is not open to workers by scope", (await get("/api/availability?scope=team&from=2031-07-09T00:00:00Z&to=2031-07-12T00:00:00Z", w2.id)).status === 403);
+
+  // More records than one page: every one is reachable through the cursor.
+  const many = 105;
+  const first = Date.parse("2031-09-01T00:00:00Z");
+  await admin.employeeUnavailability.createMany({
+    data: Array.from({ length: many }, (_, i) => ({ userId: w2.id, createdById: w2.id, startsAt: new Date(first + i * HOUR), endsAt: new Date(first + i * HOUR + HOUR / 2), reason: "OTHER" })),
+  });
+  for (const [label, route] of [["team", "scope=team&"], ["one employee", `userId=${w2.id}&`]]) {
+    const url = `/api/availability?${route}from=2031-09-01T00:00:00Z&to=2031-09-10T00:00:00Z`;
+    const one = await get(url, m1.id);
+    const two = await get(`${url}&cursor=${one.body.nextCursor}`, m1.id);
+    const ids = new Set([...one.body.unavailability, ...two.body.unavailability].map((u) => u.id));
+    check(`H ${label} time off: every record over two pages`, one.body.unavailability.length === 100 && two.body.nextCursor === null && ids.size === many, `${one.status}/${two.status}`);
+  }
 });

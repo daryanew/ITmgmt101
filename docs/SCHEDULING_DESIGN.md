@@ -1930,7 +1930,7 @@ response fields are unchanged; new data is added beside them.
 | `GET /api/me/assignments/[id]` | `schedule.view_own` | own detail with the warnings that block acceptance; another person's row is 404 |
 | `GET /api/assignments/[id]/history` | `audit.view` | audit entries, allowlisted keys; `reason` only for N9 and N11 |
 | `GET /api/employees/[userId]/schedule` | `schedule.view_all` | one employee's assignments |
-| `GET /api/availability?scope=team&from&to` | `schedule.view_all` | team time off, at most 92 days and 500 records |
+| `GET /api/availability?scope=team&from&to&cursor` | `schedule.view_all` | team time off, at most 92 days, 100 records a page |
 | `GET /api/shifts?include=staffing` | `schedule.view_all` | `staffing` per shift |
 | `GET /api/me/schedule` | `schedule.view_own` | `details`: actions, transport state, previous times |
 | `GET /api/assignments/[id]/conflicts` | unchanged | `related` records and override `authors` |

@@ -13,6 +13,7 @@ import { assignmentActions, type AssignmentActions } from "./actions";
 import { resolveCoverage, type AssignmentFacts } from "./assignment-facts";
 import { MANAGER_SELECT, OWN_SELECT, toOwnView, type AssignmentActor } from "./assignment-service";
 import { SCHEDULE_PAGE_SIZE, type ScheduleFilters } from "./assignment-validation";
+import { UNAVAILABILITY_PAGE_SIZE } from "./availability-validation";
 import { detectConflicts, evaluateOverrides, uncoveredGatingWarnings, type SchedulingWarning } from "./conflicts";
 import { toEmployeeShiftDto, toManagerAssignmentDto, toManagerShiftDto, type AssignmentSource } from "./dto";
 import { SchedulingError } from "./errors";
@@ -33,7 +34,6 @@ import type { ProgressStatus, ResponseStatus, ShiftStatus } from "./types";
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 /** Longest range of the team availability report, and the most records it returns. */
 export const TEAM_AVAILABILITY_MAX_DAYS = 92;
-export const TEAM_AVAILABILITY_LIMIT = 500;
 
 const notFound = (what: string) => new SchedulingError("NOT_FOUND", `${what} not found.`);
 
@@ -324,7 +324,7 @@ export async function listEmployeeSchedule(actor: AssignmentActor, userId: strin
 }
 
 /** Manager view of everyone's declared time off in a range. */
-export async function listTeamAvailability(actor: AssignmentActor, range: { from: Date | null; to: Date | null }) {
+export async function listTeamAvailability(actor: AssignmentActor, range: { from: Date | null; to: Date | null; cursor?: string | null }) {
   assertPermission(actor, "schedule.view_all");
   const { from, to } = range;
   if (!from || !to) throw new SchedulingError("VALIDATION_FAILED", "Send from and to.", { fields: [from ? "to" : "from"] });
@@ -335,9 +335,10 @@ export async function listTeamAvailability(actor: AssignmentActor, range: { from
     where: { startsAt: { lt: to }, endsAt: { gt: from } },
     select: { id: true, userId: true, startsAt: true, endsAt: true, reason: true, note: true, updatedAt: true },
     orderBy: [{ startsAt: "asc" }, { id: "asc" }],
-    take: TEAM_AVAILABILITY_LIMIT + 1,
+    take: UNAVAILABILITY_PAGE_SIZE + 1,
+    ...(range.cursor ? { cursor: { id: range.cursor }, skip: 1 } : {}),
   });
-  const page = rows.slice(0, TEAM_AVAILABILITY_LIMIT);
+  const page = rows.slice(0, UNAVAILABILITY_PAGE_SIZE);
   return {
     unavailability: page.map((u) => ({
       id: u.id,
@@ -349,7 +350,7 @@ export async function listTeamAvailability(actor: AssignmentActor, range: { from
       updatedAt: u.updatedAt.toISOString(),
     })),
     names: await loadNames(page.map((u) => u.userId)),
-    truncated: rows.length > TEAM_AVAILABILITY_LIMIT,
+    nextCursor: rows.length > UNAVAILABILITY_PAGE_SIZE ? page[page.length - 1].id : null,
   };
 }
 

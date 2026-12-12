@@ -15,10 +15,10 @@ export async function GET(request: Request) {
   try {
     const actor = await requireUser();
     const params = new URL(request.url).searchParams;
-    // ?scope=team&from=&to= - everyone's time off, schedule.view_all.
+    // ?scope=team&from=&to=&cursor= - everyone's time off, schedule.view_all.
     if (params.has("scope")) {
-      if (params.getAll("scope").join() !== "team" || params.has("userId") || params.has("cursor")) {
-        throw new SchedulingError("VALIDATION_FAILED", "scope=team takes only from and to.", { fields: ["scope"] });
+      if (params.getAll("scope").join() !== "team" || params.has("userId")) {
+        throw new SchedulingError("VALIDATION_FAILED", "scope=team takes only from, to and cursor.", { fields: ["scope"] });
       }
       params.delete("scope");
       return NextResponse.json(await listTeamAvailability(actor, parseUnavailabilityFilters(params)));

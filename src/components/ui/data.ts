@@ -1,7 +1,7 @@
 "use client";
 
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useRef, useState } from "react";
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/client/api";
 
 /** One GET. The URL is the cache key; null waits. */
@@ -12,6 +12,25 @@ export function useData<T>(url: string | null) {
     enabled: url !== null,
     placeholderData: keepPreviousData,
   });
+}
+
+/**
+ * A cursor-paged GET. `url` already has a query string. With `all`, every page
+ * is read, for views that must be complete. A failed page stops the reading
+ * until the user asks again: nothing is retried automatically.
+ */
+export function usePages<T extends { nextCursor: string | null }>(url: string, all = false) {
+  const query = useInfiniteQuery<T, ApiError, InfiniteData<T>, string[], string>({
+    queryKey: ["pages", url],
+    queryFn: ({ pageParam }) => api.get<T>(pageParam ? `${url}&cursor=${pageParam}` : url),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+  const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = query;
+  useEffect(() => {
+    if (all && hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage();
+  }, [all, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+  return query;
 }
 
 export type ActionState = {

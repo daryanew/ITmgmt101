@@ -53,6 +53,34 @@ export function Query<T>({ query, children }: { query: QueryLike<T>; children: (
   );
 }
 
+type PagedQuery = { hasNextPage: boolean; isFetchingNextPage: boolean; isFetchNextPageError: boolean; fetchNextPage: () => unknown };
+
+/** Says when a paged list is not complete, and reads more of it. `auto`: pages load by themselves. */
+export function MorePages({ query, auto }: { query: PagedQuery; auto?: boolean }) {
+  const more = (text: string) => (
+    <button className="button-secondary" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} type="button">
+      {text}
+    </button>
+  );
+  if (query.isFetchNextPageError) {
+    return (
+      <div className="stale-box" role="alert">
+        <span>Not everything is shown: the rest could not be loaded.</span>
+        {more("Load the rest")}
+      </div>
+    );
+  }
+  if (!query.hasNextPage) return null;
+  if (auto) {
+    return (
+      <p className="muted" role="status">
+        Loading the rest. What you see is not complete yet.
+      </p>
+    );
+  }
+  return <div className="form-actions centered">{more("Show more")}</div>;
+}
+
 /** Result of a write, next to the controls that made it. */
 export function ActionResult({ action }: { action: ActionState }) {
   if (action.error) {

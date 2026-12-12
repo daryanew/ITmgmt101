@@ -3,12 +3,11 @@
 import dayGridPlugin from "@fullcalendar/daygrid";
 import FullCalendar from "@fullcalendar/react";
 import timeGridPlugin from "@fullcalendar/timegrid";
-import { useInfiniteQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { EmptyState, Field, Flag, PageTitle, Query } from "@/components/ui";
-import { api, type ApiError } from "@/lib/client/api";
+import { EmptyState, Field, Flag, MorePages, PageTitle, Query } from "@/components/ui";
+import { usePages } from "@/components/ui/data";
 import { SHIFT_KINDS, addDays, formatRange, label, startOfDay, today, wallTime } from "@/lib/client/format";
 import type { Shift, ShiftStaffingSummary } from "@/lib/client/types";
 
@@ -16,8 +15,6 @@ type Page = { shifts: Shift[]; staffing: Record<string, ShiftStaffingSummary>; n
 type View = "month" | "week" | "day" | "list";
 const VIEWS: View[] = ["month", "week", "day", "list"];
 const CALENDAR_VIEW = { month: "dayGridMonth", week: "timeGridWeek", day: "timeGridDay", list: "" };
-/** Calendar pages are read until the range is complete, up to this many. */
-const MAX_PAGES = 6;
 
 /** The first and the first-excluded business date each view shows. */
 function rangeOf(view: View, date: string): [string, string] {
@@ -73,18 +70,9 @@ export function ScheduleBoard({ initialView, initialDate, canManage }: { initial
   const params = new URLSearchParams({ from: startOfDay(from), to: startOfDay(to), include: "staffing" });
   if (status) params.set("status", status);
   if (kind) params.set("kind", kind);
-  const query = useInfiniteQuery<Page, ApiError>({
-    queryKey: ["shifts", params.toString()],
-    queryFn: ({ pageParam }) => api.get<Page>(`/api/shifts?${params}${pageParam ? `&cursor=${pageParam}` : ""}`),
-    initialPageParam: "",
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
-  });
-  const { data, hasNextPage, isFetchingNextPage, fetchNextPage } = query;
-  const pages = data?.pages.length ?? 0;
-  useEffect(() => {
-    if (view !== "list" && hasNextPage && !isFetchingNextPage && pages < MAX_PAGES) void fetchNextPage();
-  }, [view, hasNextPage, isFetchingNextPage, fetchNextPage, pages]);
-
+  // A calendar must hold its whole range; the list is read page by page.
+  const query = usePages<Page>(`/api/shifts?${params}`, view !== "list");
+  const { data } = query;
   const shifts = useMemo(() => data?.pages.flatMap((p) => p.shifts) ?? [], [data]);
   const staffing = useMemo(() => Object.assign({}, ...(data?.pages.map((p) => p.staffing) ?? [])) as Record<string, ShiftStaffingSummary>, [data]);
   const events = shifts.map((shift) => {
@@ -189,10 +177,8 @@ export function ScheduleBoard({ initialView, initialDate, canManage }: { initial
                   slotLabelFormat={{ hour: "2-digit", minute: "2-digit", hour12: false }}
                   timeZone="UTC"
                 />
-                <p className="muted">
-                  Numbers are confirmed / assigned people. “!” and amber mean a requirement or the Team Lead is still open.
-                  {hasNextPage && pages >= MAX_PAGES && " Not every shift of this range is shown: narrow the filters."}
-                </p>
+                <MorePages auto query={query} />
+                <p className="muted">Numbers are confirmed / assigned people. “!” and amber mean a requirement or the Team Lead is still open.</p>
               </div>
             )}
             {view === "list" &&
@@ -214,13 +200,7 @@ export function ScheduleBoard({ initialView, initialDate, canManage }: { initial
                   ))}
                 </ul>
               ))}
-            {view === "list" && hasNextPage && (
-              <div className="form-actions centered">
-                <button className="button-secondary" disabled={isFetchingNextPage} onClick={() => void fetchNextPage()} type="button">
-                  Show more
-                </button>
-              </div>
-            )}
+            {view === "list" && <MorePages query={query} />}
           </>
         )}
       </Query>

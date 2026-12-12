@@ -5,8 +5,8 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { ActionResult, ConfirmDialog, EmptyState, Facts, Flag, PageTitle, Panel, ProgressPill, Query, ResponseBadge } from "@/components/ui";
-import { useAction, useData, type ActionState } from "@/components/ui/data";
+import { ActionResult, ConfirmDialog, EmptyState, MorePages, Facts, Flag, PageTitle, Panel, ProgressPill, Query, ResponseBadge } from "@/components/ui";
+import { useAction, useData, usePages, type ActionState } from "@/components/ui/data";
 import { DeclineDialog, sendAccept } from "@/components/scheduling/respond-dialogs";
 import { api } from "@/lib/client/api";
 import { formatDuration, formatRange, formatTime, label, startOfDay, today, wallTime } from "@/lib/client/format";
@@ -139,12 +139,17 @@ export function AssignmentCard({ assignment: a, details, action }: { assignment:
 }
 
 export function EmployeeHome() {
-  const query = useData<OwnSchedule>(`/api/me/schedule?from=${startOfDay(today())}`);
+  // Every page: an assignment waiting for an answer must not be left out.
+  const query = usePages<OwnSchedule>(`/api/me/schedule?from=${startOfDay(today())}`, true);
   const action = useAction();
   return (
     <div className="stack">
       <Query query={query}>
-        {(data) => {
+        {({ pages }) => {
+          const data = {
+            assignments: pages.flatMap((p) => p.assignments),
+            details: Object.assign({}, ...pages.map((p) => p.details)) as OwnSchedule["details"],
+          };
           const open = data.assignments.filter((a) => a.status !== "CANCELLED");
           const pending = open.filter((a) => a.responseStatus === "PENDING" && (data.details[a.id]?.actions.accept || data.details[a.id]?.actions.decline));
           const next = open.find((a) => a.responseStatus === "ACCEPTED" && a.status !== "DONE" && a.shift.status !== "CANCELLED");
@@ -181,6 +186,7 @@ export function EmployeeHome() {
           );
         }}
       </Query>
+      <MorePages auto query={query} />
       <Outcome action={action} />
     </div>
   );

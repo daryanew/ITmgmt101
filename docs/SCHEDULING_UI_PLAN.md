@@ -185,6 +185,8 @@ Behaviour worth knowing:
 - Edit forms send the version they were opened with. If someone else saved meanwhile, the server refuses and the
   newer data is loaded; nothing is overwritten.
 - After a lost connection the screen says the result is unknown, reloads, and does not send again by itself.
+- Long lists are never cut short silently: the calendar and the employee home read every page, lists offer "Show more",
+  and a page that fails is reported and loaded again only on request.
 - A signed-out visitor who opens `/my/assignments/[id]` is sent to sign-in and then lands on the home page, not
   on the assignment. Keeping the address across sign-in needs a change to the sign-in flow and is not done.
 

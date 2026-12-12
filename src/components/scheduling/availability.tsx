@@ -5,8 +5,8 @@
 
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
-import { ActionResult, ConfirmDialog, DateTimeField, Dialog, EmptyState, Field, PageTitle, Panel, Query } from "@/components/ui";
-import { useAction, useData, type ActionState } from "@/components/ui/data";
+import { ActionResult, ConfirmDialog, DateTimeField, Dialog, EmptyState, Field, MorePages, PageTitle, Panel, Query } from "@/components/ui";
+import { useAction, useData, usePages, type ActionState } from "@/components/ui/data";
 import { api } from "@/lib/client/api";
 import { UNAVAILABILITY_REASONS, addDays, formatRange, inputToIso, isoToInput, label, startOfDay, today } from "@/lib/client/format";
 import type { Unavailability } from "@/lib/client/types";
@@ -91,7 +91,7 @@ export function TimeOffEditor({ userId }: { userId?: string }) {
   const [past, setPast] = useState(false);
   const params = new URLSearchParams(past ? { to: startOfDay(today()) } : { from: startOfDay(today()) });
   if (userId) params.set("userId", userId);
-  const query = useData<{ unavailability: Unavailability[]; nextCursor: string | null }>(`/api/availability?${params}`);
+  const query = usePages<{ unavailability: Unavailability[]; nextCursor: string | null }>(`/api/availability?${params}`);
   const action = useAction();
   const [editing, setEditing] = useState<Unavailability | null>(null);
   const [removing, setRemoving] = useState<Unavailability | null>(null);
@@ -111,32 +111,35 @@ export function TimeOffEditor({ userId }: { userId?: string }) {
         title={past ? "Past time off" : "Current and future time off"}
       >
         <Query query={query}>
-          {(data) =>
-            data.unavailability.length === 0 ? (
+          {({ pages }) => {
+            const records = pages.flatMap((p) => p.unavailability);
+            return records.length === 0 ? (
               <EmptyState>No time off recorded.</EmptyState>
             ) : (
-              <ul className="plain-list">
-                {data.unavailability.map((u) => (
-                  <li className="item" key={u.id}>
-                    <h3>{formatRange(u.startsAt, u.endsAt)}</h3>
-                    <p>
-                      {label(u.reason)}
-                      {u.note && ` · ${u.note}`}
-                    </p>
-                    <span className="row">
-                      <button className="text-button" onClick={() => setEditing(u)} type="button">
-                        Edit
-                      </button>
-                      <button className="text-button" onClick={() => setRemoving(u)} type="button">
-                        Delete
-                      </button>
-                    </span>
-                  </li>
-                ))}
-                {data.nextCursor && <li className="muted">Only the first records are shown.</li>}
-              </ul>
-            )
-          }
+              <>
+                <ul className="plain-list">
+                  {records.map((u) => (
+                    <li className="item" key={u.id}>
+                      <h3>{formatRange(u.startsAt, u.endsAt)}</h3>
+                      <p>
+                        {label(u.reason)}
+                        {u.note && ` · ${u.note}`}
+                      </p>
+                      <span className="row">
+                        <button className="text-button" onClick={() => setEditing(u)} type="button">
+                          Edit
+                        </button>
+                        <button className="text-button" onClick={() => setRemoving(u)} type="button">
+                          Delete
+                        </button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <MorePages query={query} />
+              </>
+            );
+          }}
         </Query>
       </Panel>
       {editing && (
@@ -163,12 +166,12 @@ export function TimeOffEditor({ userId }: { userId?: string }) {
   );
 }
 
-type TeamTimeOff = { unavailability: Unavailability[]; names: Record<string, string>; truncated: boolean };
+type TeamTimeOff = { unavailability: Unavailability[]; names: Record<string, string>; nextCursor: string | null };
 
 export function TeamAvailability() {
   const [from, setFrom] = useState(today());
   const [days, setDays] = useState(31);
-  const query = useData<TeamTimeOff>(`/api/availability?scope=team&from=${startOfDay(from)}&to=${startOfDay(addDays(from, days))}`);
+  const query = usePages<TeamTimeOff>(`/api/availability?scope=team&from=${startOfDay(from)}&to=${startOfDay(addDays(from, days))}`);
   const team = useData<{ workers: Array<{ id: string; displayName: string; isActive: boolean }> }>("/api/team");
   return (
     <>
@@ -198,17 +201,18 @@ export function TeamAvailability() {
         </Field>
       </div>
       <Query query={query}>
-        {(data) => (
-          <>
-            {data.truncated && <div className="stale-box">Too many records to show them all: shorten the range.</div>}
-            {data.unavailability.length === 0 ? (
-              <EmptyState>No time off declared in this range.</EmptyState>
-            ) : (
+        {({ pages }) => {
+          const records = pages.flatMap((p) => p.unavailability);
+          const names: Record<string, string> = Object.assign({}, ...pages.map((p) => p.names));
+          return records.length === 0 ? (
+            <EmptyState>No time off declared in this range.</EmptyState>
+          ) : (
+            <>
               <ul className="plain-list">
-                {data.unavailability.map((u) => (
+                {records.map((u) => (
                   <li className="item" key={u.id}>
                     <h3>
-                      <Link href={`/employees/${u.userId}#time-off`}>{data.names[u.userId] ?? "Employee"}</Link>
+                      <Link href={`/employees/${u.userId}#time-off`}>{names[u.userId] ?? "Employee"}</Link>
                     </h3>
                     <p>
                       {formatRange(u.startsAt, u.endsAt)} · {label(u.reason)}
@@ -217,9 +221,10 @@ export function TeamAvailability() {
                   </li>
                 ))}
               </ul>
-            )}
-          </>
-        )}
+              <MorePages query={query} />
+            </>
+          );
+        }}
       </Query>
     </>
   );
