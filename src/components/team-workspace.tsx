@@ -164,6 +164,26 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
     }
   }
 
+  // Cancelling keeps the record and its history; the reason is shown to the employee.
+  async function cancelAssignment(assignment: AssignmentRecord, expectedStatus: AssignmentStatus) {
+    const cancelReason = window.prompt(`Cancel "${assignment.title}"? Give a reason. The employee will be able to read it.`)?.trim();
+    if (!cancelReason) return;
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch(`/api/assignments/${assignment.id}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cancelReason, expectedStatus }),
+      });
+      if (!response.ok) throw new Error(await getError(response, "Could not cancel the assignment."));
+      setNotice("Assignment cancelled.");
+    } catch (cancelError) {
+      setError(cancelError instanceof Error ? cancelError.message : "Could not cancel the assignment.");
+    }
+    await reload();
+  }
+
   async function updateStatus(assignment: AssignmentRecord, expectedStatus: AssignmentStatus, status: AssignmentStatus) {
     setError("");
     setNotice("");
@@ -372,6 +392,7 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
                       return <p className="status-control status-final">Cancelled. This assignment can no longer be changed.{assignment.cancelReason ? ` Reason: ${assignment.cancelReason}` : ""}</p>;
                     }
                     return (
+                      <div className="status-control">
                       <label className="status-control">
                         <span>Status</span>
                         <select
@@ -388,6 +409,12 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
                           ))}
                         </select>
                       </label>
+                      {current !== "DONE" && (
+                        <button className="text-button" onClick={() => void cancelAssignment(assignment, current)} type="button">
+                          Cancel assignment
+                        </button>
+                      )}
+                      </div>
                     );
                   })()}
                 </article>

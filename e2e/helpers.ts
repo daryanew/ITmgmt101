@@ -17,3 +17,14 @@ export async function expectNoSidewaysScroll(page: Page) {
   const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(over, `horizontal overflow on ${page.url()}`).toBeLessThanOrEqual(1);
 }
+
+/** "YYYY-MM-DDTHH:mm" in Tashkent time, `ahead` days from today. */
+export function day(ahead: number, time: string): string {
+  const date = new Date(Date.now() + 5 * 3_600_000 + ahead * 86_400_000).toISOString().slice(0, 10);
+  return `${date}T${time}`;
+}
+
+/** Screenshots for the report; synthetic data only, not committed. */
+export async function shot(page: Page, name: string) {
+  await page.screenshot({ path: `e2e/screenshots/${name}.png`, fullPage: true });
+}

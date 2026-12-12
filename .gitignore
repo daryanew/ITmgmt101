@@ -8,6 +8,7 @@ coverage
 !.env.example
 *.tsbuildinfo
 e2e/.auth
+e2e/screenshots
 test-results
 playwright-report
 next-env.d.ts
