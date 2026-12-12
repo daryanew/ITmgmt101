@@ -802,7 +802,12 @@ if (baseUrl) {
         !foreignPage.text.includes("Assignment Summary"),
       `status ${foreignPage.status}`,
     );
-    check("summary: page never calls task counts workload", pageW2Manager.hasSection && !/Workload/.test((await get(`/employees/${w2.user.id}`, m1.cookie)).text.replace(/not a measure of workload/g, "")));
+    check("summary: page never calls task counts workload", pageW2Manager.hasSection && !/Workload/.test(
+      (await get(`/employees/${w2.user.id}`, m1.cookie)).text
+        // The page content only: the main menu has its own Workload link, and scripts repeat the menu.
+        .replace(/<script[\s\S]*?<\/script>|<nav[\s\S]*?<\/nav>/g, "")
+        .replace(/not a measure of workload/g, ""),
+    ));
 
     // ------------------------------------------------ Audit privacy
     const runAudits = await prisma.auditEvent.findMany({ where: { createdAt: { gte: new Date(Number(runTag) - 1000) } } });
