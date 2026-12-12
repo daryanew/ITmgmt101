@@ -172,6 +172,25 @@ check("runner refuses pass-through arguments", runCli(["--expect-ref", TRUSTED, 
 check("runner refuses the rollback without confirmation", runCli(["--expect-ref", TRUSTED, "--file", "rollback/002_compensate_scheduling_schema.sql"], syntheticEnv).status === 2);
 check("runner refuses the confirmation flag on a forward file", runCli(["--expect-ref", TRUSTED, "--file", "002_scheduling_schema_and_security.sql", "--confirm-destructive-rollback"], syntheticEnv).status === 2);
 
+// ---- Stage 3.1 lock concurrency script: refusals and dry run (never connects) ----
+function runLockCli(args, env) {
+  const r = spawnSync(process.execPath, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", path.join(ROOT, "scripts", "verify-scheduling-locks-db.mjs"), ...args], {
+    cwd: ROOT,
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env },
+    encoding: "utf8",
+  });
+  return { status: r.status, out: `${r.stdout}${r.stderr}` };
+}
+check("lock test refuses without --allow-writes", runLockCli(["--expect-ref", TRUSTED, "--dry-run"], syntheticEnv).status === 2);
+check("lock test refuses without --expect-ref", runLockCli(["--allow-writes", "--dry-run"], syntheticEnv).status === 2);
+check("lock test refuses the shared database", runLockCli(["--expect-ref", TRUSTED, "--allow-writes", "--dry-run"],
+  { ...syntheticEnv, DIRECT_URL: session(SHARED, "ap-northeast-2") }).status === 2);
+{
+  const r = runLockCli(["--expect-ref", TRUSTED, "--allow-writes", "--dry-run"], syntheticEnv);
+  check("lock test dry run passes the guard without opening a connection", r.status === 0 && r.out.includes("no connection opened"), r.out);
+  check("lock test output contains no password or URL", !r.out.includes(PASSWORD) && !r.out.includes("postgresql://"));
+}
+
 // ---- backup helpers ----
 check("backup refuses an output folder inside the repository", checkOutDir(path.join(ROOT, "backups"))?.includes("outside the repository"));
 check("backup refuses a relative output folder", checkOutDir("backups")?.includes("absolute"));

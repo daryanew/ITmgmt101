@@ -752,8 +752,32 @@ accepts of overlapping assignments; legacy PATCH reopen vs deactivation; schedul
 same worker; shift reschedule vs accept; lead change vs lead decline; cancel vs progress update; unavailability
 create vs accept; profile specialization edit vs assignment create; reassignment vs deactivation of the new
 assignee; two managers adding the same worker to one shift; old `PATCH /api/assignments/[id]` vs new respond
-endpoint on the same row. Each must end without deadlock or `P2024`, with exactly one winner and a structured 409
-for the loser.
+endpoint on the same row. Each must end without deadlock, HTTP 5xx or `P2024`. Each test judges its outcome by
+the business rules of the two operations:
+- **When the operations exclude each other** (two managers adding the same worker to one shift, or two
+  accepts of overlapping assignments), exactly one wins and the other gets a structured 409.
+- **When both can legitimately succeed in one order** (for example a reopen before a deactivation), both
+  succeeding is the correct result, and no 409 is required.
+- **In every case:** the final state must match one of the serial orders, and the test must exercise both
+  orders.
+
+**Stage 3.1 lock helper (mandatory for every new scheduling mutation).**
+- **One session per transaction:** every new scheduling service takes its row locks through
+  `createLockSession(tx)` (`src/lib/scheduling/locks.ts`), one session per transaction. The session refuses at
+  runtime:
+  - a lower-ranked table after a higher one (`ORDER_VIOLATION`);
+  - a second lock statement on the same table, which also rules out any lock upgrade (`RELOCK`);
+  - unlisted modes (`INVALID_MODE`);
+  - invalid ids (`INVALID_ID`).
+
+  Ids are de-duplicated, sorted and bound as parameters, and rows are locked with `ORDER BY id`.
+- **Referenced users must be locked first:** before any INSERT or foreign-key UPDATE that references users, the
+  service calls `assertUsersLocked(ids)`. `recordSchedulingAudit` does this for the actor automatically. A
+  missing user lock is `FK_LOCK_NOT_COVERED`.
+- **Errors in the helper are programming errors:** a `LockOrderError` means HTTP 500, never a business answer.
+- **No retries:** nothing in `src/lib/scheduling` retries a transaction.
+- **The legacy PATCH keeps its own tested Stage 3.0 lock statement** (§23.13). It already follows these rules
+  and was deliberately not rewritten.
 
 ## 16. Staffing requirements
 
@@ -1437,3 +1461,110 @@ endpoint, no new screen, no schema change.
 - **Legacy `CANCELLED` rows** can only be created by the Stage 3.5 cancel endpoint. Until then they exist only
   as test fixtures.
 - **Verification ran on the personal dev database only;** the shared database is not migrated.
+
+### 23.14 Stage 3.1 status: shared infrastructure and permissions (offline and database verified)
+
+**Scope.** This step adds infrastructure only. It adds no endpoint, no screen, no schema change and no
+change to existing behaviour. The tested legacy assignment locking (§23.13) is unchanged, and so is the employee
+registration and authentication contract. Invitation-based registration is not part of Stage 3.1; it needs a
+separate approved integration design with the Telegram bot owner.
+
+**Modules (`src/lib/scheduling/`).**
+
+| Module | Purpose |
+|---|---|
+| `locks.ts` | Lock session with order enforcement (§15, "Stage 3.1 lock helper") |
+| `transaction.ts` | `runSchedulingTransaction`: same short timeouts as the existing services, one lock session, no retry |
+| `errors.ts`, `http.ts` | `SchedulingError(code, message, details)`. Its details hold codes, ids, numbers and flags only, never free text. Responses look like `{ error, code, details? }`. `P2002` becomes 409 `UNIQUE_CONFLICT` without the constraint name. Deadlocks, lock-order errors and unknown errors are **not** mapped: they surface as 500 |
+| `audit.ts` | `recordSchedulingAudit`. It allows only the §14 action names, each with its own list of metadata keys. Free text, nested values, decline comments and manager reasons are refused. The actor must already be locked. It writes through the existing `recordAudit` in the same transaction |
+| `access.ts` | Record-level checks: `assertRecordAccess` and `canViewShiftCrew`. Managers see every crew. A worker sees a crew only if they are an active member of it (pending or accepted, not cancelled) |
+| `repository.ts` | Loads the pure-core inputs **after** locking: assignment facts, unavailability intervals, overrides and profile specializations. The selects contain no free text, and the window is the effective interval ± the maximum technical travel time |
+| `dto.ts` | Fixed allowlists of fields for each view. Manager view; the employee's own view (N8: only "acknowledged by a manager" plus the warning type; no shift notes; the own cancel reason is added in Stage 3.5, §23.15); the crew view (N3: display name, Team Lead flag and duty only); unavailability (owner and managers only) |
+
+**Permissions.**
+- `availability.manage_own` (WORKER, U5) is new.
+- `RECORD_ACCESS.availability`:
+  - read: `schedule.view_all` / `schedule.view_own`;
+  - manage: `schedule.manage` / `availability.manage_own`.
+- `RECORD_ACCESS.shiftCrew`:
+  - read: `schedule.view_all` / `schedule.view_own`;
+  - manage: `assignments.manage`.
+- Membership itself is checked by `canViewShiftCrew`.
+
+**Offline verification.** `verify:scheduling-service` covers:
+- lock order, relock and upgrade refusal, id handling and the SQL shape;
+- the foreign-key lock rule;
+- audit allowlists, error mapping, permissions, DTO privacy, repository mappers and loaders;
+- static rules: no raw row locks outside `locks.ts`, no unsafe raw SQL, no retries.
+
+**Database test** (`db:scheduling:locks`, `scripts/verify-scheduling-locks-db.mjs`; instructions in runbook
+§10.6):
+
+| Scenario | What it checks | Expected outcome |
+|---|---|---|
+| S1 | Ordered multi-user locks with ids in opposite orders | Both succeed and serialize (20 rounds) |
+| S2 | Shared lock plus audit insert vs a deactivation-style `FOR UPDATE` | Both succeed in either order, 0 deadlocks (20 rounds) |
+| S3 | `NO KEY UPDATE` vs a foreign-key insert, and `FOR UPDATE` vs a foreign-key insert | `NO KEY UPDATE` does not block the insert; `FOR UPDATE` blocks it |
+| S4 | `FOR SHARE` vs `FOR UPDATE` | `FOR SHARE` blocks `FOR UPDATE` |
+| S5 | Out-of-order use of the helper on a live transaction | Refused |
+| S6 | Isolated negative control: raw out-of-order locks | Exactly one `EXPECTED_CONTROL_DEADLOCK`, counted separately from unexpected deadlocks, which must be 0 |
+
+How the test protects the database:
+- it locks only synthetic users that the run creates itself;
+- every scenario write is rolled back;
+- before deleting the users, it proves that no committed `AuditEvent` refers to them. `actorId` is
+  `ON DELETE SET NULL`, so a committed audit row would otherwise have its history silently rewritten;
+- afterwards it compares the row counts of 9 tables with the baseline.
+
+**Database results (2026-12-12, personal dev database `kvfultpnrzixxllsxbwl` only).**
+
+| Check | Result |
+|---|---|
+| Lock test, run 2 | 31/31: S1 and S2 20/20 overlapping, both orders 10/10, `pg_blocking_pids` confirmed the wait in 20/20; S3–S5 as expected |
+| Deadlocks / timeouts / other failures / retries | 0 / 0 / 0 / 0 (S1–S5) |
+| `EXPECTED_CONTROL_DEADLOCK` (S6) | 1, as intended |
+| Read-only schema verification / security verification | 190/190, 102/102 |
+| Baseline comparison (all 9 tables: counts, ids, content; user statuses; no new sessions) | identical |
+
+The first run was 30/31: in one of 20 S1 rounds the waiting transaction was serialized correctly (acquired the
+lock only after the holder released it) but the observer did not sample it in `pg_stat_activity`. The hold time
+was raised from 400 ms to 800 ms to give the remote observer time to sample; the assertion was not changed.
+
+**Limitations.**
+- No scheduling endpoint uses these modules yet. That starts in Stage 3.2.
+- The legacy services keep their own lock code on purpose.
+- Observing blocking depends on the observer connection sampling while the wait lasts, so a very slow connection
+  could still miss a sample; the separate acquisition-order check does not depend on that.
+- Supabase session pooler only; behaviour under load was not tested.
+
+### 23.15 Requirement for Stage 3.5: cancellation reason visibility (decided 2026-12-12)
+
+**Rule.** An employee sees the cancellation reason of **their own** assignment (scheduled or legacy, including
+rows cancelled together with their shift). An employee never sees internal manager notes, or the cancellation
+reason of another employee's assignment.
+
+**Separation of data.**
+
+| Data | Who may see it |
+|---|---|
+| `Assignment.cancelReason` | The assignee (own rows only) and managers |
+| `Shift.notes`, `Shift.cancelReason`, `SchedulingOverride.reason`, `EmployeeProfile.managerNotes` | Managers only |
+
+**What Stage 3.5 must implement.**
+1. Add `cancelReason` to the employee's own assignment view (`OWN_ASSIGNMENT_KEYS`,
+   `toOwnAssignmentDto`); crew views and other employees' data never include it. The Stage 3.1 DTO and its test
+   currently exclude it, so both change in that step.
+2. The cancel endpoint takes `cancelReason` as **employee-visible** text and says so in its request contract and
+   UI label (for example "Reason (the employee will see this)"). It must not be used for confidential remarks.
+3. A shift cancellation copies one reason onto each cancelled assignment, so that text reaches every affected
+   employee; it must be written with that audience in mind. It must not name other employees or their private
+   circumstances.
+4. Privacy tests: a worker sees their own reason, never another worker's, and never any manager-only field.
+5. The audit record keeps codes and ids only, as today (no reason text).
+6. **Warning to managers (mandatory):** every screen or client that cancels an assignment or a whole shift must
+   show, next to the reason field, that the employee will read the text (for a shift: every affected employee).
+
+No private cancellation note and no new database column are introduced; that would need a separate approval.
+
+**Confidential cancellation notes** have no column today. If managers need a private note separate from the
+employee-visible reason, that needs a schema change and a separate approval.

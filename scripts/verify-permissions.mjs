@@ -133,6 +133,24 @@ check("MANAGER can register employees (users.manage)", hasPermission("MANAGER", 
 check("WORKER cannot activate or deactivate employees", !hasPermission("WORKER", "employees.manage"));
 check("WORKER cannot see the worker list (employees.view)", !hasPermission("WORKER", "employees.view"));
 
+// --- Scheduling (Stage 3.1): own availability and shift crew
+check("permission exists: availability.manage_own", ALL_PERMISSIONS.includes("availability.manage_own"));
+check("availability.manage_own is an own permission", OWN_PERMISSIONS.includes("availability.manage_own"));
+check("WORKER has availability.manage_own", hasPermission("WORKER", "availability.manage_own"));
+check("MANAGER does not get availability.manage_own (uses schedule.manage)", !hasPermission("MANAGER", "availability.manage_own") && hasPermission("MANAGER", "schedule.manage"));
+check("WORKER cannot schedule.manage", !hasPermission("WORKER", "schedule.manage"));
+check("WORKER manages own availability", canAccessRecord(worker, "availability", "manage", worker.id));
+check("WORKER reads own availability", canAccessRecord(worker, "availability", "read", worker.id));
+check("WORKER cannot read another worker's availability", !canAccessRecord(worker, "availability", "read", otherWorkerId));
+check("WORKER cannot manage another worker's availability", !canAccessRecord(worker, "availability", "manage", otherWorkerId));
+check("WORKER cannot manage availability without owner", !canAccessRecord(worker, "availability", "manage", null));
+check("MANAGER reads and manages any availability", canAccessRecord(manager1, "availability", "read", otherWorkerId) && canAccessRecord(manager1, "availability", "manage", otherWorkerId));
+check("WORKER reads own shift crew rule", canAccessRecord(worker, "shiftCrew", "read", worker.id));
+check("WORKER cannot read shift crew of another worker", !canAccessRecord(worker, "shiftCrew", "read", otherWorkerId));
+check("WORKER cannot manage a shift crew", !canAccessRecord(worker, "shiftCrew", "manage", worker.id));
+check("MANAGER manages any shift crew", canAccessRecord(manager1, "shiftCrew", "manage", null));
+check("unknown role cannot manage own availability", !canAccessRecord({ id: "x", role: "DIRECTOR" }, "availability", "manage", "x"));
+
 // --- Managers are identical and work on each other's records
 check(
   "both managers have identical permission sets",

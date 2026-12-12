@@ -20,6 +20,8 @@
     "verify:workload": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-workload.mjs",
     "verify:assignment-summary": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-assignment-summary.mjs",
     "verify:legacy-gate": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-legacy-gate.mjs",
+    "verify:scheduling-service": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-scheduling-service.mjs",
+    "db:scheduling:locks": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-scheduling-locks-db.mjs",
     "verify:scheduling-sql": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-scheduling-sql.mjs",
     "verify:db-target-guard": "node scripts/verify-db-target-guard.mjs",
     "db:scheduling:run": "node --env-file=.env scripts/db-scheduling-run.mjs",

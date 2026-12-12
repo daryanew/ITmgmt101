@@ -363,3 +363,38 @@ shows the test design is not isolated.
 - Destructive employee tests use dedicated synthetic accounts, not demo accounts.
 - Until the existing suites are migrated, expect that sessions of demo accounts which existed before the run
   may be revoked. Sign out of the browser before the HTTP suites, or be ready to sign in again.
+
+### 10.6 Lock-helper concurrency test (`db:scheduling:locks`)
+
+**What it does.** Opens real parallel transactions on the personal database and checks the Stage 3.1 lock helper
+(design §15, §23.14). It **writes** (synthetic users), so every run needs explicit approval. No server is needed.
+
+**Before the run:**
+1. Personal database only (`kvfultpnrzixxllsxbwl`); the shared database is refused by the target guard.
+2. `npm.cmd run verify:db-target-guard` passes (it includes the script's refusal and dry-run checks).
+3. Check the target without connecting:
+   `npm.cmd run db:scheduling:locks -- --expect-ref kvfultpnrzixxllsxbwl --allow-writes --dry-run`
+4. Do not run it while other database tests are running: it compares table row counts before and after, so
+   concurrent writers would make that check fail.
+5. Take a read-only snapshot of counts and contents, to compare afterwards.
+
+**Run:**
+`npm.cmd run db:scheduling:locks -- --expect-ref kvfultpnrzixxllsxbwl --allow-writes`
+
+**Read the output:**
+- every line is `PASS` and the last line reports all checks passed (exit code 0);
+- `unexpected deadlocks: 0; lock/transaction timeouts: 0; other failures: 0; retries: 0`;
+- `EXPECTED_CONTROL_DEADLOCK: 1` is the intentional negative control. A 0 there means the test cannot detect
+  deadlocks, so it fails too;
+- blocking is confirmed from `pg_blocking_pids()`, not only from timing.
+
+**Cleanup is automatic** (in `finally`): the synthetic users are deleted after the script proves that no
+committed `AuditEvent` refers to them, and row counts are compared with the start. If the process is killed
+mid-run, look for users with `telegramId` starting `dev-itest-locks-` and remove them only after checking that no
+`AuditEvent` refers to them.
+
+**If it fails:** do not retry blindly and do not weaken a check. Record the output, decide whether the cause is
+the test or production code, and ask for approval before changing production code.
+
+**Result of the 2026-12-12 run:** 31/31 (second run; the first was 30/31, see design §23.14). Database identical
+to the baseline, no synthetic rows.

@@ -39,6 +39,7 @@ The application has exactly two system roles, defined by the Prisma enum `UserRo
 | `workload.view_own` | ✅ | ✅ | read, own |
 | `work_completion.view_own` | — | ✅ | read, own |
 | `work_completion.submit_own` | — | ✅ | write: report completion of own work |
+| `availability.manage_own` | — | ✅ | write: manage own unavailability (time off). Added in scheduling Stage 3.1 (design U5). Managers use `schedule.manage`. |
 
 ### Read is not write
 
@@ -54,6 +55,8 @@ Record-level rules are listed in `RECORD_ACCESS` in `permissions.ts`, with read 
 | `equipment` | `equipment.view_all` or own + `equipment.view_own` | `manage` (`equipment.manage`) |
 | `workload` | `workload.view_all` or own + `workload.view_own` | `manage` (`workload.manage`) |
 | `workCompletion` | `work_completion.view_all` or own + `work_completion.view_own` | `submit` (own + `work_completion.submit_own`), `manage` (`work_completion.manage`) |
+| `availability` | `schedule.view_all` or own + `schedule.view_own` (owner = `EmployeeUnavailability.userId`) | `manage` (`schedule.manage`, or own + `availability.manage_own`) |
+| `shiftCrew` | `schedule.view_all` or own + `schedule.view_own`, where "own" means the database shows the viewer on that shift (`canViewShiftCrew`). Workers see only display name, Team Lead flag and duty (N3). | `manage` (`assignments.manage`) |
 
 ### Implemented routes and their permissions
 
