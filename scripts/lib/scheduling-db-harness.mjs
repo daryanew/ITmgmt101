@@ -13,7 +13,8 @@ import { registerHooks } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { evaluateTarget, redact } from "./db-target-guard.mjs";
+import { redact, secretsOf as urlSecrets } from "./db-target-guard.mjs";
+import { resolveSuiteTarget } from "./db-suite-target.mjs";
 import { isDeadlock } from "../verify-scheduling-locks-db.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -47,7 +48,7 @@ export async function runDbSuite({ tag, title }, body) {
     console.error(`REFUSED: the ${title} database tests need --allow-writes (and separate approval).`);
     process.exit(2);
   }
-  const decision = evaluateTarget({ env: process.env, expectRef: argValue("--expect-ref"), purpose: "write-test" });
+  const decision = resolveSuiteTarget({ argv: process.argv, env: process.env, purpose: "write-test" });
   if (!decision.ok) {
     console.error(`REFUSED: target guard:\n  - ${decision.reasons.join("\n  - ")}`);
     process.exit(2);
@@ -84,7 +85,7 @@ async function run({ tag, title, url, baseUrl, rounds }, body) {
   const observer = new PrismaClient(options);
   const clientA = new PrismaClient(options);
   const clientB = new PrismaClient(options);
-  const secrets = secretsOf(process.env);
+  const secrets = [...secretsOf(process.env), ...urlSecrets(url)];
   const clean = (value) => redact(String(value), secrets).slice(0, 300);
 
   // The real services run here; "@/lib/prisma" resolves to the client of the current operation.
@@ -308,6 +309,7 @@ async function run({ tag, title, url, baseUrl, rounds }, body) {
       if (outcomeOk) orders[order] += 1;
       if (outcomeOk && stateOk) passed += 1;
       else failures.push(`round ${round} ${order}: got ${got.join("/")}${stateOk ? "" : " and wrong final state"}`);
+      console.log(`progress: ${name} ${round + 1}/${rounds}`);
     }
     check(`${name}: outcome and final state correct in ${rounds}/${rounds} rounds`, passed === rounds, `passed=${passed} ${failures.slice(0, 3).join("; ")}`);
     check(`${name}: PostgreSQL showed the second blocked by the first in ${rounds}/${rounds} rounds`, blockedRounds === rounds, `blocked=${blockedRounds}`);

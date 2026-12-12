@@ -451,3 +451,43 @@ npm.cmd run db:reschedule:verify -- --expect-ref <ref> --allow-writes --url http
 
 - Same guards, synthetic data and baseline comparison as §10.8. Personal development database only.
 - A 20-round run of one suite can take more than ten minutes; run it in the background.
+
+## 11. Test modes and the local test database (2026-12-13)
+
+| Mode | Command | What runs |
+|---|---|---|
+| development | `npm.cmd run test:dev` | offline suites, then the local database suites, 6 rounds |
+| package verification | `npm.cmd run test:package` | offline, tsc, lint, build, local database suites, 20 rounds |
+| after each package | `node --env-file=.env scripts/run-tests.mjs integration --expect-ref <ref> --allow-writes --url <url> --only <suites>` | chosen critical suites on personal Supabase, 6 rounds |
+| before the final Pull Request | the same with `final` and no `--only` | every suite on personal Supabase, 20 rounds |
+
+- Six rounds stand in for "five": both transaction orders must run equally often.
+- `--only a,b` narrows the database suites, `--jobs n` the parallelism. Progress and timings are printed live.
+- Local suites run in parallel, each with its own database and server, so they share no rows and no locks.
+  `scripts/local-test-db.mjs` recreates the five databases from the repository SQL with synthetic rows only;
+  `node scripts/local-pg-test.mjs destroy` removes the cluster. `.env` is not used and both target guards are
+  unchanged. Remote suites run one at a time.
+- Parity check (read-only on both sides): `node --env-file=.env scripts/verify-env-parity.mjs --expect-ref <ref>`.
+  Result on 2026-12-13: **0 differences** in columns, constraints, indexes, enums, RLS, policies, table grants and
+  triggers; PostgreSQL 17.12 on both.
+
+**Differences that remain** (why the remote modes are still required):
+
+| | Local | Personal Supabase |
+|---|---|---|
+| Round trip | under 1 ms | network, about 100 ms or more |
+| Connection | direct | session pooler |
+| `max_connections` | 100 | 60 |
+| Database collation | `C` with ICU `en-US` | `en_US.UTF-8` with ICU |
+| Application server | `next start` (production build) | `next dev` |
+| Accounts present | 2 synthetic bystanders | the existing demo accounts and audit history |
+| Supabase services, Data API | absent | present (`db:verify-security`, integrity run remotely only) |
+
+Timing faults that need network delay (§23.27) and transaction time limits may not show locally. The demo-login
+suites are not part of these modes (§23.21).
+
+**Measured (2026-12-13, same suites, same check counts):** remote run of Package 2, 101 minutes; local development
+mode 94 s; local package mode 103 s. Per suite at 20 rounds: shifts 19 min to 14 s, conflicts 17 min to 7 s,
+scheduled assignments 16 min to 7 s, responses 14 min to 8 s; the lock test stays near 70 s because of its fixed
+holds. Sensitivity check: weakening the assignee lock in acceptance to shared was caught locally, both
+overlapping acceptances succeeding with no blocking observed.

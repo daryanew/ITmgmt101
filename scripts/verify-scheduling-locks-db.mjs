@@ -40,7 +40,8 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { evaluateTarget, redact, secretsOf } from "./lib/db-target-guard.mjs";
+import { redact, secretsOf } from "./lib/db-target-guard.mjs";
+import { resolveSuiteTarget } from "./lib/db-suite-target.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ROUNDS = 20;
@@ -71,7 +72,7 @@ export async function main() {
     console.error("REFUSED: the lock concurrency tests need --allow-writes (and separate approval).");
     process.exit(2);
   }
-  const decision = evaluateTarget({ env: process.env, expectRef: argValue("--expect-ref"), purpose: "write-test" });
+  const decision = resolveSuiteTarget({ argv: process.argv, env: process.env, purpose: "write-test" });
   if (!decision.ok) {
     console.error(`REFUSED: target guard:\n  - ${decision.reasons.join("\n  - ")}`);
     process.exit(2);
@@ -83,7 +84,7 @@ export async function main() {
   try {
     await runLockTests(decision.url);
   } catch (error) {
-    console.error(`ERROR: ${redact(String(error?.message ?? error), secretsOf(process.env))}`);
+    console.error(`ERROR: ${redact(String(error?.message ?? error), secretsOf(decision.url))}`);
     process.exitCode = 1;
   }
 }
@@ -106,7 +107,7 @@ export async function runLockTests(url) {
   const telegramPrefix = `dev-itest-locks-${run}-`;
   const ids = { M1: `${prefix}m1`, M2: `${prefix}m2`, W1: `${prefix}w1`, W2: `${prefix}w2` };
   const syntheticIds = Object.values(ids);
-  const secrets = secretsOf(process.env);
+  const secrets = secretsOf(url);
 
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });

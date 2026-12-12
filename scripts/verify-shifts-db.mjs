@@ -26,11 +26,13 @@ import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { registerHooks } from "node:module";
-import { evaluateTarget, redact, secretsOf } from "./lib/db-target-guard.mjs";
+import { redact, secretsOf } from "./lib/db-target-guard.mjs";
+import { resolveSuiteTarget } from "./lib/db-suite-target.mjs";
 import { isDeadlock } from "./verify-scheduling-locks-db.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const ROUNDS = 20;
+// 20 unless --rounds asks otherwise; even, so that both transaction orders occur.
+const ROUNDS = Number(process.argv[process.argv.indexOf("--rounds") + 1 || process.argv.length] ?? 20);
 const SOUND = "SOUND_ENGINEERING";
 const LIGHT = "LIGHTING_ENGINEERING";
 const START = Date.parse("2030-03-01T04:00:00Z");
@@ -47,7 +49,11 @@ export async function main() {
     console.error("REFUSED: the shift database tests need --allow-writes (and separate approval).");
     process.exit(2);
   }
-  const decision = evaluateTarget({ env: process.env, expectRef: argValue("--expect-ref"), purpose: "write-test" });
+  const decision = resolveSuiteTarget({ argv: process.argv, env: process.env, purpose: "write-test" });
+  if (!Number.isInteger(ROUNDS) || ROUNDS < 2 || ROUNDS % 2 !== 0) {
+    console.error("REFUSED: --rounds must be an even number (both transaction orders).");
+    process.exit(2);
+  }
   if (!decision.ok) {
     console.error(`REFUSED: target guard:\n  - ${decision.reasons.join("\n  - ")}`);
     process.exit(2);
@@ -64,7 +70,7 @@ export async function main() {
   try {
     await run(decision.url, baseUrl);
   } catch (error) {
-    console.error(`ERROR: ${redact(String(error?.message ?? error), secretsOf(process.env))}`);
+    console.error(`ERROR: ${redact(String(error?.message ?? error), secretsOf(decision.url))}`);
     process.exitCode = 1;
   }
 }
@@ -138,7 +144,7 @@ async function run(url, baseUrl) {
   const runId = randomBytes(4).toString("hex");
   const prefix = `shtest_${runId}_`;
   const telegramPrefix = `dev-itest-shifts-${runId}-`;
-  const secrets = secretsOf(process.env);
+  const secrets = secretsOf(url);
   const M1 = { id: `${prefix}m1`, role: "MANAGER" };
   const M2 = { id: `${prefix}m2`, role: "MANAGER" };
   const workerIds = Array.from({ length: 200 }, (_, i) => `${prefix}w${String(i).padStart(3, "0")}`);
@@ -295,6 +301,7 @@ async function run(url, baseUrl) {
       if (outcomeOk) orders[order] += 1;
       if (outcomeOk && stateOk) passed += 1;
       else failures.push(`round ${round} ${order}: got ${got.join("/")}${stateOk ? "" : " and wrong final state"}`);
+      console.log(`progress: ${name} ${round + 1}/${ROUNDS}`);
     }
     check(`${name}: outcome and final state correct in ${ROUNDS}/${ROUNDS} rounds`, passed === ROUNDS, `passed=${passed} ${failures.slice(0, 3).join("; ")}`);
     check(`${name}: PostgreSQL showed the second blocked by the first in ${ROUNDS}/${ROUNDS} rounds`, blockedRounds === ROUNDS, `blocked=${blockedRounds}`);

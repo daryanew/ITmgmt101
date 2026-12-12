@@ -43,6 +43,8 @@
     "verify:staffing": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-staffing.mjs",
     "db:staffing:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-staffing-db.mjs",
     "verify:reschedule": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-reschedule.mjs",
+    "test:dev": "node scripts/run-tests.mjs dev",
+    "test:package": "node scripts/run-tests.mjs package",
     "db:reschedule:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-reschedule-db.mjs"
   },
   "dependencies": {
