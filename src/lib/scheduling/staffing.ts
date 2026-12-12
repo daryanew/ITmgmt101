@@ -7,6 +7,7 @@
 // changed by these rules.
 
 import { SchedulingError } from "./errors";
+import { releasesPlace } from "./types";
 
 /** Upper bound of people on ONE shift (not one event). Assignment creation (Stage 3.5) must enforce it too. */
 export const MAX_SHIFT_PEOPLE = 200;
@@ -39,7 +40,7 @@ type Split = { confirmed: number; tentative: number };
  * duty can be over-filled (`surplus`).
  */
 export function computeCoverage(headcount: number | null, requirements: readonly Requirement[], rows: readonly CoverageRow[]) {
-  const covering = rows.filter((r) => r.status !== "CANCELLED" && (ACTIVE_STAFFING_RESPONSES as readonly string[]).includes(r.responseStatus));
+  const covering = rows.filter((r) => !releasesPlace(r.status) && (ACTIVE_STAFFING_RESPONSES as readonly string[]).includes(r.responseStatus));
   const split = (list: readonly CoverageRow[]): Split => ({
     confirmed: list.filter((r) => r.responseStatus === "ACCEPTED").length,
     tentative: list.filter((r) => r.responseStatus === "PENDING").length,

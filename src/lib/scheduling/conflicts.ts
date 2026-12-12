@@ -104,7 +104,8 @@ export function detectConflicts(input: ConflictInput): { ok: true; warnings: Sch
   };
 
   for (const other of input.others) {
-    if (other.id === subject.id || !isEligibleScheduled(other)) continue;
+    // Work recorded as not performed stays planned history, but the person was not there.
+    if (other.id === subject.id || !isEligibleScheduled(other) || other.status === "NOT_PERFORMED") continue;
     // Pairwise: remove only coverage that declares the two records to be the same journey.
     const subjectSegs = occupancySegments(subject, byId, other.id);
     const otherSegs = occupancySegments(other, byId, subject.id);

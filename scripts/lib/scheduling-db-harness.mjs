@@ -4,8 +4,8 @@
 // - Refuses to run without --allow-writes, --expect-ref and the target guard.
 // - Uses only synthetic users it creates itself; sessions are inserted for them
 //   directly (no dev sign-in, no demo account is read for writing or changed).
-// - Every record it creates is removed afterwards and the nine application
-//   tables are compared with the baseline, rows and content.
+// - Every record it creates is removed afterwards and the application tables
+//   are compared with the baseline, rows and content.
 // - Never retries: a deadlock, timeout or unexpected error fails the run.
 
 import { createHash, randomBytes } from "node:crypto";
@@ -18,7 +18,7 @@ import { resolveSuiteTarget } from "./db-suite-target.mjs";
 import { isDeadlock } from "../verify-scheduling-locks-db.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const TABLES = ["User", "AuditEvent", "AuthSession", "Assignment", "Shift", "ShiftRequirement", "EmployeeProfile", "EmployeeUnavailability", "SchedulingOverride"];
+const TABLES = ["User", "AuditEvent", "AuthSession", "Assignment", "Shift", "ShiftRequirement", "EmployeeProfile", "EmployeeUnavailability", "SchedulingOverride", "WorkReport", "AttendanceRecord", "AttendanceRevision"];
 const HOUR = 3_600_000;
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -360,6 +360,10 @@ async function run({ tag, title, url, baseUrl, rounds }, body) {
       // Only synthetic users ever acted as the actor of these records.
       await admin.auditEvent.deleteMany({ where: { actorId: mine } });
       await admin.schedulingOverride.deleteMany({ where: { createdById: mine } });
+      // Attendance first: its records restrict the assignments they belong to.
+      await admin.attendanceRevision.deleteMany({ where: { actorId: mine } });
+      await admin.attendanceRecord.deleteMany({ where: { createdById: mine } });
+      await admin.workReport.deleteMany({ where: { submittedById: mine } });
       await admin.assignment.updateMany({ where: rows, data: { replacesAssignmentId: null } });
       await admin.assignment.deleteMany({ where: rows });
       await admin.shiftRequirement.deleteMany({ where: { shiftId: { in: shiftIds } } });
@@ -370,7 +374,7 @@ async function run({ tag, title, url, baseUrl, rounds }, body) {
       await admin.user.deleteMany({ where: { id: mine, telegramId: { startsWith: telegramPrefix } } });
       const after = await tableState();
       const differs = TABLES.filter((table) => after[table] !== baseline[table]);
-      check("cleanup: all nine tables are identical to the baseline (rows and content)", differs.length === 0, differs.map((t) => `${t} ${baseline[t]}->${after[t]}`).join(", "));
+      check("cleanup: all application tables are identical to the baseline (rows and content)", differs.length === 0, differs.map((t) => `${t} ${baseline[t]}->${after[t]}`).join(", "));
       const accountsAfter = await existingAccounts();
       check("cleanup: existing accounts, their sessions and audit history are unchanged", accountsAfter.state === accountsBefore.state, `accounts=${accountsBefore.count}`);
     } catch (error) {

@@ -695,7 +695,9 @@ withdrawal, lateWithdrawal, lateAcceptance}`), `assignment.status_change`, `assi
 `assignment.manager_complete`, `assignment.cancel`, `assignment.reassign`, `assignment.reschedule`
 (`{shiftId, effect, previousResponse, previousStartsAt, previousEndsAt}`, and on a reconfirmation also
 `previousResponseSource, previousRespondedAt, previousRespondedById`), `assignment.lead_change`, `assignment.travel_cover`, `scheduling.override`
-(`{warningType, relatedId}`), `availability.create/update/delete`.
+(`{warningType, relatedId}`), `availability.create/update/delete`, and for Attendance & Performance
+`work_report.submit`, `work_report.review`, `attendance.record`, `attendance.confirm`, `attendance.correct`
+(codes, ids and minutes only; no report, return or correction text).
 
 ## 15. Transactions and lock order (design candidate — not yet proven deadlock-free)
 

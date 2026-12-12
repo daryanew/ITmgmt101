@@ -119,6 +119,8 @@ export async function respondToAssignment(actor: AssignmentActor, assignmentId: 
         respondedById: actor.id,
         lateAcceptance: decision.lateAcceptance,
         lateWithdrawal: decision.lateWithdrawal,
+        // Kept apart from lateWithdrawal so that initial declines and withdrawals can be told apart.
+        withdrawal: declined ? decision.withdrawal : null,
         declineReasonCode: declined ? (decision.decline?.reasonCode ?? null) : null,
         declineComment: declined ? (decision.decline?.comment ?? null) : null,
         version: { increment: 1 },

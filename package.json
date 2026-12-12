@@ -46,6 +46,8 @@
     "test:e2e": "node scripts/e2e.mjs",
     "verify:views": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-views.mjs",
     "db:views:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-views-db.mjs",
+    "verify:attendance": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-attendance.mjs",
+    "db:attendance:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-attendance-db.mjs",
     "verify:reporting": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-reporting.mjs",
     "db:reporting:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-reporting-db.mjs",
     "test:dev": "node scripts/run-tests.mjs dev",

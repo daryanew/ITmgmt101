@@ -220,6 +220,11 @@ function client(store, log, hooks = {}) {
         return { count: rows.length };
       },
     },
+    workReport: {
+      async findMany() {
+        return [];
+      },
+    },
     auditEvent: {
       async create({ data }) {
         store.audits.push(structuredClone(data));

@@ -12,6 +12,10 @@
 export const SCHEDULING_PROGRESS_STATUSES = ["TODO", "IN_PROGRESS", "DONE", "CANCELLED", "NOT_PERFORMED"] as const;
 export type ProgressStatus = (typeof SCHEDULING_PROGRESS_STATUSES)[number];
 
+/** Statuses of an assignment that gives up its place and the Team Lead slot. Its planned history is kept. */
+export const RELEASED_PROGRESS_STATUSES = ["CANCELLED", "NOT_PERFORMED"] as const;
+export const releasesPlace = (status: string): boolean => (RELEASED_PROGRESS_STATUSES as readonly string[]).includes(status);
+
 export const RESPONSE_STATUSES = ["NOT_REQUIRED", "PENDING", "ACCEPTED", "DECLINED"] as const;
 export type ResponseStatus = (typeof RESPONSE_STATUSES)[number];
 
@@ -57,6 +61,17 @@ export type SchedulingWarningType = (typeof SCHEDULING_WARNINGS)[number];
 
 export const UNAVAILABILITY_REASONS = ["TIME_OFF", "SICK", "OTHER_WORK", "OTHER"] as const;
 export type UnavailabilityReason = (typeof UNAVAILABILITY_REASONS)[number];
+
+export const ATTENDANCE_OUTCOMES = ["FULL_ATTENDANCE", "PARTIAL_ATTENDANCE", "NO_SHOW", "EXCUSED_ABSENCE"] as const;
+export type AttendanceOutcomeCode = (typeof ATTENDANCE_OUTCOMES)[number];
+export const ATTENDANCE_SOURCES = ["MANAGER_RECORDED", "EMPLOYEE_REPORT_APPROVED", "EMPLOYEE_REPORT_CORRECTED"] as const;
+export type AttendanceSourceCode = (typeof ATTENDANCE_SOURCES)[number];
+export const CORRECTION_REASONS = ["DATA_ENTRY_ERROR", "LATE_INFORMATION", "TIMESHEET_RECONCILIATION", "EMPLOYEE_CLARIFICATION", "OTHER"] as const;
+export type CorrectionReasonCode = (typeof CORRECTION_REASONS)[number];
+export const WORK_REPORT_RETURN_REASONS = ["TIMES_UNCLEAR", "MISSING_BREAKS", "TRAVEL_UNCLEAR", "OTHER"] as const;
+export type ReturnReasonCode = (typeof WORK_REPORT_RETURN_REASONS)[number];
+/** A full or partial attendance closes the work as done; the others as not performed. */
+export const attended = (outcome: AttendanceOutcomeCode): boolean => outcome === "FULL_ATTENDANCE" || outcome === "PARTIAL_ATTENDANCE";
 
 /** LEGACY = existing task without a shift; SCHEDULED = assignment to a shift. */
 export type AssignmentKind = "LEGACY" | "SCHEDULED";

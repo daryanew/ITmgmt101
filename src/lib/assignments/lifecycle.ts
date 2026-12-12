@@ -363,7 +363,7 @@ export function classifyScheduleChange(args: {
 
   if (state.status === "CANCELLED" || state.response === "DECLINED") return result("SKIP_TERMINAL");
   if (!anyChange) return result("UNCHANGED");
-  if (state.status === "DONE") return result("BLOCKED_COMPLETED");
+  if (state.status === "DONE" || state.status === "NOT_PERFORMED") return result("BLOCKED_COMPLETED");
 
   const ongoing = state.status === "IN_PROGRESS" || (state.response === "ACCEPTED" && now >= oldEffective.start);
   if (ongoing) {

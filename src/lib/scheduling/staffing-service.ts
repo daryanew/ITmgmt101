@@ -16,6 +16,7 @@ import { LOCK } from "./locks";
 import { loadShift } from "./repository";
 import { ACTIVE_STAFFING_RESPONSES, ACTIVE_STAFFING_STATUSES, computeCoverage } from "./staffing";
 import { runSchedulingTransaction } from "./transaction";
+import { RELEASED_PROGRESS_STATUSES } from "./types";
 import { ID_PATTERN, type TeamLeadInput } from "./workflow-validation";
 
 const forbidden = () => new SchedulingError("FORBIDDEN", "You do not have permission to do this.");
@@ -24,7 +25,7 @@ const shiftNotFound = () => new SchedulingError("NOT_FOUND", "Shift not found.")
 const ROW_SELECT = { id: true, shiftId: true, assigneeId: true, status: true, responseStatus: true, dutySpecialization: true, isTeamLead: true } as const;
 
 /** The row that holds the lead's place: the same set as the database's partial unique index. */
-const leadWhere = (shiftId: string) => ({ shiftId, isTeamLead: true, status: { not: "CANCELLED" as const }, responseStatus: { in: [...ACTIVE_STAFFING_RESPONSES] } });
+const leadWhere = (shiftId: string) => ({ shiftId, isTeamLead: true, status: { notIn: [...RELEASED_PROGRESS_STATUSES] }, responseStatus: { in: [...ACTIVE_STAFFING_RESPONSES] } });
 
 export async function getShiftStaffing(actor: AssignmentActor, shiftId: string) {
   if (!hasPermission(actor.role, "schedule.view_all")) throw forbidden();

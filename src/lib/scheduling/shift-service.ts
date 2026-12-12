@@ -14,6 +14,7 @@ import type { Prisma, UserRole } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { hasPermission, type Permission } from "../auth/permissions";
 import { recordSchedulingAudit, recordSchedulingAudits, type SchedulingAuditEntry } from "./audit";
+import { assertNoReportAwaitingReview } from "./assignment-service";
 import { isLongDurationAcknowledged, toManagerShiftDto } from "./dto";
 import { isLongDuration } from "./effective-time";
 import { SchedulingError } from "./errors";
@@ -309,6 +310,7 @@ export async function cancelShift(actor: ShiftActor, shiftId: string, input: Shi
     const now = new Date();
     const cancellation = { cancelledAt: now, cancelledById: actor.id, cancelReason: input.cancelReason };
     const ids = active.map((a) => a.id);
+    await assertNoReportAwaitingReview(tx, ids);
     if (ids.length > 0) {
       await tx.assignment.updateMany({
         where: { id: { in: ids } },

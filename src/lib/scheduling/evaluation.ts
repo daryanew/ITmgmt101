@@ -7,7 +7,7 @@ import { SchedulingError } from "./errors";
 import { loadConflictInput, loadOverrideRecords, type RepositoryClient } from "./repository";
 
 /** A declined or cancelled row no longer occupies anyone: it has no warnings. */
-const isClosed = (status: string, response: string) => status === "CANCELLED" || response === "DECLINED";
+const isClosed = (status: string, response: string) => status === "CANCELLED" || status === "NOT_PERFORMED" || response === "DECLINED";
 
 export async function evaluateAssignment(tx: RepositoryClient, assignmentId: string) {
   const input = await loadConflictInput(tx, assignmentId);

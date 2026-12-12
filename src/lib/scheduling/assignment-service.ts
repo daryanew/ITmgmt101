@@ -28,7 +28,7 @@ import { LOCK, type LockSession } from "./locks";
 import { CREW_SELECT, loadActiveShiftAssignments, loadAssigneeFacts, loadShift } from "./repository";
 import { ACTIVE_STAFFING_RESPONSES, MAX_SHIFT_PEOPLE } from "./staffing";
 import { runSchedulingTransaction } from "./transaction";
-import type { ProgressStatus, ResponseStatus, TimingMode } from "./types";
+import { releasesPlace, type ProgressStatus, type ResponseStatus, type TimingMode } from "./types";
 
 export type AssignmentActor = { id: string; role: UserRole };
 type Tx = Prisma.TransactionClient;
@@ -129,13 +129,14 @@ async function planAssignments(
   // set as the database's partial unique indexes, so DONE work counts here.
   const holding = await tx.assignment.findMany({
     where: { shiftId: shift.id, status: { not: "CANCELLED" }, responseStatus: { in: [...ACTIVE_STAFFING_RESPONSES] }, ...(replaces ? { id: { not: replaces } } : {}) },
-    select: { id: true, assigneeId: true, isTeamLead: true },
+    select: { id: true, assigneeId: true, status: true, isTeamLead: true },
   });
+  // NOT_PERFORMED keeps the person (they cannot be added twice) but frees the lead.
   const duplicates = ids.filter((id) => holding.some((row) => row.assigneeId === id));
   if (duplicates.length > 0) {
     throw new SchedulingError("UNIQUE_CONFLICT", "An employee is already assigned to this shift.", { assigneeIds: duplicates.slice(0, 200) });
   }
-  if (items.some((item) => item.isTeamLead) && holding.some((row) => row.isTeamLead)) {
+  if (items.some((item) => item.isTeamLead) && holding.some((row) => row.isTeamLead && !releasesPlace(row.status))) {
     throw new SchedulingError("UNIQUE_CONFLICT", "This shift already has a Team Lead.");
   }
 
@@ -259,6 +260,16 @@ function denied(code: string, message: string): SchedulingError {
 
 const stale = () => new SchedulingError("STALE_VERSION", "This assignment was changed by someone else. Reload it and try again.");
 
+/** A submitted work report must be reviewed before its assignment is cancelled or handed on. */
+export async function assertNoReportAwaitingReview(tx: Tx, assignmentIds: readonly string[]): Promise<void> {
+  if (assignmentIds.length === 0) return;
+  const pending = await tx.workReport.findMany({ where: { assignmentId: { in: [...assignmentIds] }, status: "SUBMITTED" }, select: { assignmentId: true } });
+  if (pending.length === 0) return;
+  throw new SchedulingError("REPORT_PENDING_REVIEW", "A work report is waiting for review. Review it first.", {
+    assignmentIds: pending.map((p) => p.assignmentId).slice(0, 200),
+  });
+}
+
 /** Cancels one legacy or scheduled assignment (U3). The employee sees the reason. */
 export async function cancelAssignment(actor: AssignmentActor, assignmentId: string, input: CancelInput) {
   assertManager(actor);
@@ -289,6 +300,7 @@ export async function cancelAssignment(actor: AssignmentActor, assignmentId: str
       reason: input.cancelReason,
     });
     if (!decision.ok) throw denied(decision.code, decision.message);
+    await assertNoReportAwaitingReview(tx, [assignmentId]);
 
     locks.assertUsersLocked([actor.id], "assignment.cancel");
     const updated = await tx.assignment.update({
@@ -325,6 +337,8 @@ export async function reassignAssignment(actor: AssignmentActor, assignmentId: s
     if (current.status === "CANCELLED") throw new SchedulingError("ASSIGNMENT_CANCELLED", "A cancelled assignment cannot be reassigned.");
     if (current.version !== input.expectedVersion) throw stale();
     if (current.status === "DONE") throw new SchedulingError("INVALID_STATE", "Completed work cannot be reassigned.");
+    if (current.status === "NOT_PERFORMED") throw new SchedulingError("INVALID_STATE", "Attendance closed this assignment. Add another person to the shift instead.");
+    await assertNoReportAwaitingReview(tx, [assignmentId]);
     const shift = requireAssignable(await loadShift(tx, shiftId));
     if ((await tx.assignment.count({ where: { replacesAssignmentId: assignmentId } })) > 0) {
       throw new SchedulingError("INVALID_STATE", "This assignment has already been reassigned.");

@@ -23,6 +23,10 @@ import { SPECIALIZATION_CODES } from "../employees/specializations";
 import { type ErrorDetails, isStructuredDetails } from "./errors";
 import type { LockSession } from "./locks";
 import {
+  ATTENDANCE_OUTCOMES,
+  ATTENDANCE_SOURCES,
+  CORRECTION_REASONS,
+  WORK_REPORT_RETURN_REASONS,
   DECLINE_REASONS,
   RESPONSE_SOURCES,
   RESPONSE_STATUSES,
@@ -61,6 +65,8 @@ const source = oneOf(...RESPONSE_SOURCES);
 const duty = oneOf(...SPECIALIZATION_CODES);
 const warning = oneOf(...SCHEDULING_WARNINGS);
 const unavailability = oneOf(...UNAVAILABILITY_REASONS);
+const outcome = oneOf(...ATTENDANCE_OUTCOMES);
+const attendanceSource = oneOf(...ATTENDANCE_SOURCES);
 const shiftField = oneOf("title", "locationLabel", "kind", "complexity", "headcount", "notes", "requirements", "startsAt", "endsAt");
 const effect = oneOf("APPLY", "KEEP_PENDING", "RECONFIRM", "ONGOING_END_ADJUST");
 
@@ -84,6 +90,12 @@ const AUDIT_SCHEMA = {
   "availability.create": { userId: id, reason: unavailability, startsAt: instant, endsAt: instant },
   "availability.update": { userId: id, reason: unavailability, startsAt: instant, endsAt: instant },
   "availability.delete": { userId: id },
+  // Attendance: codes, ids and minutes only. Comments stay in their own columns.
+  "work_report.submit": { assignmentId: id, version: count, reportedMinutes: count, supersededReportId: orNull(id) },
+  "work_report.review": { assignmentId: id, decision: oneOf("APPROVE", "CORRECT", "RETURN"), returnReasonCode: orNull(oneOf(...WORK_REPORT_RETURN_REASONS)) },
+  "attendance.record": { assignmentId: id, outcome, source: attendanceSource, minutes: count, from: progress, to: progress, reportId: orNull(id) },
+  "attendance.confirm": { assignmentId: id, outcome, source: attendanceSource, minutes: count, from: progress, to: progress, reportId: orNull(id) },
+  "attendance.correct": { assignmentId: id, outcome, previousOutcome: outcome, minutes: count, previousMinutes: count, from: progress, to: progress, correctionReason: oneOf(...CORRECTION_REASONS), teamLeadReleased: flag, overHeadcount: flag },
 } satisfies Record<string, Record<string, Value>>;
 
 /** The approved keys of each action. */
@@ -92,7 +104,7 @@ export const SCHEDULING_AUDIT_ACTIONS = Object.fromEntries(
 ) as unknown as { readonly [A in keyof typeof AUDIT_SCHEMA]: readonly string[] };
 export type SchedulingAuditAction = keyof typeof SCHEDULING_AUDIT_ACTIONS;
 
-export const SCHEDULING_AUDIT_ENTITY_TYPES = ["Shift", "Assignment", "SchedulingOverride", "EmployeeUnavailability"] as const;
+export const SCHEDULING_AUDIT_ENTITY_TYPES = ["Shift", "Assignment", "SchedulingOverride", "EmployeeUnavailability", "WorkReport", "AttendanceRecord"] as const;
 export type SchedulingAuditEntityType = (typeof SCHEDULING_AUDIT_ENTITY_TYPES)[number];
 
 export type SchedulingAuditEntry = {

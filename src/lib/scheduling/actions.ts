@@ -7,7 +7,7 @@
 import { canTransitionProgress, canTransitionResponse, classifyScheduleChange, type LifecycleState } from "@/lib/assignments/lifecycle";
 import { MINUTE_MS } from "../time/business-time";
 import type { ScheduleInput } from "./effective-time";
-import type { LifecycleActor, ProgressStatus, ResponseStatus, ShiftStatus } from "./types";
+import { releasesPlace, type LifecycleActor, type ProgressStatus, type ResponseStatus, type ShiftStatus } from "./types";
 
 export type ActionFacts = {
   status: ProgressStatus;
@@ -65,7 +65,7 @@ export function assignmentActions(facts: ActionFacts, actor: LifecycleActor, now
   }
 
   const cancellation = isManager ? move("CANCELLED") : null;
-  const open = facts.status !== "CANCELLED" && facts.response !== "DECLINED";
+  const open = !releasesPlace(facts.status) && facts.response !== "DECLINED";
   const planned = facts.shiftStatus === "PLANNED";
 
   // Would moving the end by a minute be allowed, as a timing change or as the ongoing-end operation?
@@ -80,7 +80,7 @@ export function assignmentActions(facts: ActionFacts, actor: LifecycleActor, now
     decline: declined.ok ? { withdrawal: declined.withdrawal, late: declined.lateWithdrawal } : null,
     progress,
     cancel: cancellation !== null && !cancellation.ok && cancellation.code === "REASON_REQUIRED",
-    reassign: isManager && planned && facts.status !== "CANCELLED" && facts.status !== "DONE" && !facts.replaced,
+    reassign: isManager && planned && !releasesPlace(facts.status) && facts.status !== "DONE" && !facts.replaced,
     changeTiming: isManager && planned && open && asTiming.ok && !asTiming.blocked && asTiming.effect !== "SKIP_TERMINAL",
     adjustEnd: isManager && planned && open && asEnd.ok && asEnd.effect === "ONGOING_END_ADJUST",
     decide: isManager && open && facts.status !== "DONE",

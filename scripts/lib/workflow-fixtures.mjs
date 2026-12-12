@@ -21,7 +21,12 @@ const assignmentDefaults = {
 
 export function createWorkflowDb() {
   const db = createFakeDb({
-    defaults: { assignment: assignmentDefaults },
+    defaults: {
+      assignment: assignmentDefaults,
+      workReport: { status: "SUBMITTED", submittedAt: new Date(), reviewedById: null, reviewedAt: null, returnReasonCode: null, returnComment: null },
+      attendanceRecord: { version: 0 },
+      attendanceRevision: { correctionReason: null, correctionComment: null },
+    },
     relations: {
       assignment: (row, data) => {
         const shift = data.shift.find((s) => s.id === row.shiftId) ?? null;
@@ -29,6 +34,8 @@ export function createWorkflowDb() {
           assignee: { displayName: data.user.find((u) => u.id === row.assigneeId)?.displayName },
           shift,
           overrides: data.schedulingOverride.filter((o) => o.assignmentId === row.id),
+          attendance: data.attendanceRecord.find((r) => r.assignmentId === row.id) ?? null,
+          workReports: data.workReport.filter((r) => r.assignmentId === row.id).sort((a, b) => b.version - a.version),
         };
       },
       shift: (row, data) => ({ requirements: data.shiftRequirement.filter((r) => r.shiftId === row.id) }),

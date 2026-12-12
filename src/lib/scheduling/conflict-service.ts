@@ -107,7 +107,7 @@ export async function createOverride(actor: AssignmentActor, assignmentId: strin
     const subject = await tx.assignment.findUnique({ where: { id: assignmentId }, select: { status: true, responseStatus: true } });
     if (!subject) throw notFound();
     if (subject.status === "CANCELLED") throw new SchedulingError("ASSIGNMENT_CANCELLED", "This assignment is cancelled.");
-    if (subject.status === "DONE" || subject.responseStatus === "DECLINED") {
+    if (subject.status === "DONE" || subject.status === "NOT_PERFORMED" || subject.responseStatus === "DECLINED") {
       throw new SchedulingError("INVALID_STATE", "Completed or declined assignments need no decision.");
     }
     const { warnings, evaluation } = await evaluateAssignment(tx, assignmentId);
@@ -193,10 +193,14 @@ export async function setTravelCover(actor: AssignmentActor, assignmentId: strin
     if (current.version !== input.expectedVersion) {
       throw new SchedulingError("STALE_VERSION", "This assignment was changed by someone else. Reload it and try again.");
     }
-    if (current.status === "DONE" || current.responseStatus === "DECLINED") {
+    if (current.status === "DONE" || current.status === "NOT_PERFORMED" || current.responseStatus === "DECLINED") {
       throw new SchedulingError("INVALID_STATE", "The travel links of completed or declined assignments are history.");
     }
     if (current[column] === targetId) return { assignment: toManagerAssignmentDto(current), changed: false };
+    // Attendance showed that this journey did not take place.
+    if (targetId !== null && (await tx.assignment.findUnique({ where: { id: targetId }, select: { status: true } }))?.status === "NOT_PERFORMED") {
+      throw invalidLink("TARGET_INELIGIBLE");
+    }
 
     if (targetId !== null) {
       const rows = await tx.assignment.findMany({ where: { id: { in: [assignmentId, targetId] } }, select: ASSIGNMENT_FACTS_SELECT });

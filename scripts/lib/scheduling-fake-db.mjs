@@ -39,7 +39,7 @@ const ordering = (orderBy) => {
   };
 };
 
-export const TABLES = ["user", "shift", "shiftRequirement", "assignment", "employeeUnavailability", "employeeProfile", "schedulingOverride", "auditEvent", "authSession"];
+export const TABLES = ["user", "shift", "shiftRequirement", "assignment", "employeeUnavailability", "employeeProfile", "schedulingOverride", "auditEvent", "authSession", "workReport", "attendanceRecord", "attendanceRevision"];
 const SQL_NAMES = { User: "user", Shift: "shift", Assignment: "assignment", EmployeeUnavailability: "employeeUnavailability" };
 
 export function createFakeDb({ defaults = {}, relations = {}, unique = {} } = {}) {

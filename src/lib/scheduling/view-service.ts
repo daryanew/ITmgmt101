@@ -11,6 +11,7 @@ import { hasPermission, type Permission } from "../auth/permissions";
 import { DAY_MS } from "../time/business-time";
 import { assignmentActions, type AssignmentActions } from "./actions";
 import { resolveCoverage, type AssignmentFacts } from "./assignment-facts";
+import { getOwnAttendance, loadAttendanceStates } from "./attendance-views";
 import { MANAGER_SELECT, OWN_SELECT, toOwnView, type AssignmentActor } from "./assignment-service";
 import { SCHEDULE_PAGE_SIZE, type ScheduleFilters } from "./assignment-validation";
 import { UNAVAILABILITY_PAGE_SIZE } from "./availability-validation";
@@ -29,7 +30,7 @@ import {
   type OverrideFactsRow,
 } from "./repository";
 import { computeCoverage } from "./staffing";
-import type { ProgressStatus, ResponseStatus, ShiftStatus } from "./types";
+import { releasesPlace, type ProgressStatus, type ResponseStatus, type ShiftStatus } from "./types";
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 /** Longest range of the team availability report, and the most records it returns. */
@@ -86,7 +87,7 @@ async function loadTravelCover(rows: readonly Row[]): Promise<Map<string, Travel
     const issues = resolveCoverage(source, byId).issues;
     const stateOf = (side: "BEFORE" | "AFTER", targetId: string | null): CoverState => {
       if (!targetId) return null;
-      if (issues.some((i) => i.side === side)) return "INVALID";
+      if (issues.some((i) => i.side === side) || byId.get(targetId)?.status === "NOT_PERFORMED") return "INVALID";
       return byId.get(targetId)?.response === "ACCEPTED" ? "CONFIRMED" : "UNCONFIRMED";
     };
     out.set(row.id, { before: stateOf("BEFORE", row.travelBeforeCoveredById), after: stateOf("AFTER", row.travelAfterCoveredById) });
@@ -124,7 +125,7 @@ async function loadReconfirmations(rows: readonly Row[]): Promise<Map<string, Re
 
 /** Live warnings of many rows, from facts loaded in bulk. Closed rows have none. */
 async function loadWarnings(rows: readonly Row[]) {
-  const open = rows.filter((r) => r.status !== "CANCELLED" && r.responseStatus !== "DECLINED");
+  const open = rows.filter((r) => !releasesPlace(r.status) && r.responseStatus !== "DECLINED");
   const out = new Map<string, { warnings: SchedulingWarning[]; acceptanceBlocked: boolean; uncovered: number }>();
   if (open.length === 0) return out;
   const facts = await loadAssigneeFacts(prisma, open.map((r) => r.assigneeId), open.map(scheduleOf));
@@ -218,6 +219,7 @@ export async function listShiftAssignments(actor: AssignmentActor, shiftId: stri
   const cover = await loadTravelCover(rows);
   const warnings = await loadWarnings(rows);
   const reconfirmations = await loadReconfirmations(rows);
+  const attendance = await loadAttendanceStates(rows.map((r) => r.id));
   const now = Date.now();
   const assignments = rows.map((row) => {
     const found = warnings.get(row.id);
@@ -227,6 +229,7 @@ export async function listShiftAssignments(actor: AssignmentActor, shiftId: stri
       actions: actionsFor(row, shift.status, active.get(row.assigneeId) === true, replaced.has(row.id), "MANAGER", now),
       travelCover: cover.get(row.id) as TravelCoverView,
       reconfirmation: reconfirmations.get(row.id) ?? null,
+      attendance: attendance.get(row.id) ?? { outcome: null, reportStatus: null },
       warnings: (found?.warnings ?? []).map(toWarningSummary),
       uncoveredWarnings: found?.uncovered ?? 0,
       acceptanceBlocked: found?.acceptanceBlocked ?? false,
@@ -430,5 +433,6 @@ export async function getOwnAssignment(actor: AssignmentActor, assignmentId: str
     // The same types and own record ids that a refused acceptance discloses.
     acceptanceBlockedBy = uncoveredGatingWarnings(evaluation).map((u) => ({ type: u.warning.type, relatedId: u.warning.relatedId }));
   }
-  return { assignment: await toOwnView(row as unknown as AssignmentSource), ...details, acceptanceBlockedBy };
+  const attendance = await getOwnAttendance(actor, assignmentId);
+  return { assignment: await toOwnView(row as unknown as AssignmentSource), ...details, acceptanceBlockedBy, attendance };
 }
