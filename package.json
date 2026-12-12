@@ -19,6 +19,7 @@
     "verify:employees": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env scripts/verify-employees.mjs",
     "verify:workload": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-workload.mjs",
     "verify:assignment-summary": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-assignment-summary.mjs",
+    "verify:legacy-gate": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-legacy-gate.mjs",
     "verify:scheduling-sql": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-scheduling-sql.mjs",
     "verify:db-target-guard": "node scripts/verify-db-target-guard.mjs",
     "db:scheduling:run": "node --env-file=.env scripts/db-scheduling-run.mjs",

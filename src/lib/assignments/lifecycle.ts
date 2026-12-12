@@ -8,8 +8,9 @@
 //   response: NOT_REQUIRED (legacy) | PENDING | ACCEPTED | DECLINED (scheduled)
 //   progress: TODO | IN_PROGRESS | DONE | CANCELLED
 //
-// Stage 1 note: the production service still uses validation.ts directly; it is
-// not changed here. Legacy rules below delegate to the same isAllowedTransition.
+// Stage 3.0: the legacy PATCH path (service.ts updateAssignmentStatus) calls
+// canTransitionProgress. Legacy rules below delegate to validation.ts
+// isAllowedTransition, so the worker transition table is defined once.
 
 import { type SchedulingWarning, type OverrideRecord, evaluateOverrides, uncoveredGatingWarnings } from "../scheduling/conflicts";
 import {

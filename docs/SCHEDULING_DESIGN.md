@@ -3,7 +3,8 @@
 Owner: Member 2 (Employee Assignment & Workload Management).
 Status: **design approved; Stage 0 (this document) and Stage 1 (pure logic) implemented; Stage 2
 (schema, reviewed SQL migrations, security, guard, backup, migration and verification) completed and
-accepted on 2026-12-12 — §23, results in §23.12. Stage 3 not started.**
+accepted on 2026-12-12 — §23, results in §23.12. Stage 3.0 (legacy compatibility gate) completed and
+verified on 2026-12-12 — §23.6, results in §23.13. Stage 3.1 and later not started.**
 
 > **APPLIED ONLY TO THE PERSONAL DEVELOPMENT DATABASE** (`iosis-employee-dev`, ref `kvfultpnrzixxllsxbwl`) on
 > 2026-12-12 (Stage 2C). The shared team database and production have **not** received the migration.
@@ -705,8 +706,8 @@ with a structured body. Transactions stay short; audit writes stay in the same t
 | Shift update (times, requirements, kind) | `NO KEY UPDATE` | actor + assignees of the shift `NO KEY UPDATE` | all shift rows `FOR UPDATE` | audit |
 | Shift cancel | `NO KEY UPDATE` | — | all shift rows `FOR UPDATE` | audit |
 | Accept / decline / withdraw | `FOR SHARE` | assignee (+ actor) `NO KEY UPDATE` | `FOR UPDATE` | override check, audit |
-| Progress update (incl. manager-complete, correction) | — | — | `FOR UPDATE` (existing) | audit |
-| Legacy reopen DONE → open | — | assignee `FOR SHARE` (must be active) | `FOR UPDATE` | audit |
+| Progress update (incl. manager-complete, correction), scheduled | — | — | `FOR UPDATE` | audit |
+| Legacy status change incl. reopen DONE → open (`PATCH /api/assignments/[id]`, **implemented in Stage 3.0**) | — | assignee + actor `FOR SHARE` in **one statement, ascending id** (single row when equal); actor re-checked active with an unchanged role; assignee must be active to reopen (N4) | `FOR UPDATE` | audit |
 | Reassignment | `NO KEY UPDATE` (scheduled) | actor, old and new assignee `NO KEY UPDATE` | old row `FOR UPDATE`, insert new | audit |
 | Assignment cancel | `FOR SHARE` (scheduled) | — | `FOR UPDATE` | audit |
 | Team Lead change | `NO KEY UPDATE` | — | old + new lead `FOR UPDATE` (ascending); clear old first | audit |
@@ -731,6 +732,20 @@ with a structured body. Transactions stay short; audit writes stay in the same t
 - *Active staffing coverage / lead uniqueness*: changes that add coverage hold the shift lock; partial unique
   indexes are the last line of defence (`P2002` → 409).
 - No operation takes a `Shift` lock after a `User` lock, or a `User` lock after an `Assignment` lock.
+
+**Implicit foreign-key locks are row locks too (mandatory rule, learned in Stage 3.0).**
+- **The rule:** an INSERT, or an UPDATE of a foreign-key column, that references a `User` row takes
+  `FOR KEY SHARE` on that row when it runs. Examples: `AuditEvent.actorId`, `Assignment.createdById`,
+  `assigneeId`, `respondedById`, `cancelledById`. Every such referenced `User` row, the actor included, must
+  already be locked in the operation's single ordered `User` statement, before any `Assignment` lock.
+  Otherwise the foreign-key check takes a `User` lock late and out of order.
+- **What happened:** exactly this caused the Stage 3.0 deadlock (40P01). The legacy PATCH first locked only
+  the assignee, and its audit INSERT then locked the actor (a manager) after the assignment. Meanwhile, a
+  concurrent deactivation held all active managers `FOR UPDATE` and waited for the assignee.
+- **Which statements are exempt:** an UPDATE that changes no key or foreign-key column takes no lock on the
+  referenced rows. Plain reads take no row locks.
+- **Current state:** the scheduling SQL (001/002) defines no triggers or rules, and none exist in the
+  personal database (verified 2026-12-12). New triggers would need the same review.
 
 **Required Stage 3 concurrency tests** (dev database only): accept vs shift cancel; accept vs deactivation; two
 accepts of overlapping assignments; legacy PATCH reopen vs deactivation; scheduled create vs legacy create for the
@@ -794,6 +809,16 @@ Until then the API accepts no event identifiers.
 - **Later stages (dev database only):** HTTP integration for every endpoint; RBAC/ownership; database
   constraint violations (each CHECK and partial index); the concurrency list in §15 including old vs new
   endpoints; Phase 1 regression; `verify:dev-auth --expect-disabled` against production (read-only).
+- **Mandatory test-isolation requirement (from Stage 3.0, §23.13).** Every new or changed test that does
+  something destructive to an employee account (deactivation, role or profile changes, session revocation,
+  deletion) must use dedicated synthetic accounts that the same run creates, marks and deletes. It must not
+  use the existing demo accounts (`dev-manager-*`, `dev-worker-*`) or any real account. Demo accounts may only
+  sign in and act as actors. Existing suites that still deactivate demo accounts (`verify:employees`
+  mutual-manager race; `verify:assignments` worker-04 session checks) must be migrated to synthetic accounts
+  before they are extended. Until then, they can revoke sessions that existed before the run.
+- **Concurrency tests** must show that the requests really overlap in time, must exercise both transaction
+  orders where both are valid (for example, with an alternating head start), must assert zero 5xx responses,
+  and must never hide a deadlock behind an automatic retry.
 
 ## 20. Phase 4 — Attendance and actual working hours (approved design direction, NOT implemented)
 
@@ -1208,6 +1233,18 @@ scheduled or CANCELLED assignment:**
 4. Legacy summary semantics stay distinguishable from future scheduling and history reporting.
 5. Existing permissions and ownership checks remain enforced on every path.
 
+**Stage 3.0 status: implemented and verified on the personal dev database (2026-12-12). Results are in §23.13.**
+
+| Item | Implementation |
+|---|---|
+| 1, 2 | `updateAssignmentStatus` first locks the assignee's and the acting user's User rows in one statement (`ORDER BY id FOR SHARE`). It then re-checks the actor's active status and role, and locks the assignment (`FOR UPDATE`). The actor lock prevents a deadlock with deactivation (40P01), because the audit INSERT's foreign key would otherwise lock the actor late and out of order. The update then rejects scheduled rows (409 `USE_SCHEDULED_ENDPOINT`) and cancelled rows (409 `ASSIGNMENT_CANCELLED`). It routes legacy transitions through `canTransitionProgress`, using the assignee's activity read under the lock, which adds N4 (409 `ASSIGNEE_INACTIVE`). The legacy create and PATCH bodies reject all 25 scheduling columns (`SCHEDULING_FIELDS`). |
+| 3 | `listAssignments` returns legacy rows only (`shiftId IS NULL`, U1). Both list components label CANCELLED and show it read-only, without a status control. |
+| 4 | `getAssignmentSummary` counts legacy rows only (`shiftId IS NULL`, CANCELLED excluded). |
+| 5 | The ownership check runs before any scheduling-specific answer. Audit is unchanged and stays in the same transaction. |
+
+Coverage: `npm run verify:legacy-gate` (offline). The HTTP checks and the targeted concurrency checks are in
+`verify:assignments -- --url` (dev database), and all of them passed.
+
 ### 23.7 Security notes
 
 - New tables: RLS on, no policies, owner `postgres`, no privilege for `anon`, `authenticated`,
@@ -1326,3 +1363,77 @@ CHECK constraints in name order, so two cases that violate two CHECKs accept eit
 - Rules that need the Stage 3 service (cover-target shift kind, reassignment cycles, headcount sums) and
   concurrency are not covered by database tests. The legacy compatibility gate (§23.6) is required before
   Stage 3 writes scheduled or `CANCELLED` rows.
+
+### 23.13 Stage 3.0 results: legacy compatibility gate (personal dev database, 2026-12-12)
+
+**Scope.** The §23.6 gate items 1–5, N4, and U1 for the legacy views. Only the legacy paths changed: no new
+endpoint, no new screen, no schema change.
+
+**Deadlock found and fixed.**
+- **First database run:** the new reopen-versus-deactivation race failed in 4 of 5 rounds with HTTP 500
+  (PostgreSQL `40P01`).
+- **Cause:** see §15, "Implicit foreign-key locks". The legacy PATCH locked the assignee only. Its audit INSERT
+  then took `FOR KEY SHARE` on the acting manager after the assignment lock, while the concurrent deactivation
+  held all active managers `FOR UPDATE` and waited for the assignee.
+- **Fix:** the assignee and the actor are locked in one `ORDER BY id FOR SHARE` statement before the
+  assignment, and the actor's active status and role are re-checked under that lock (403 otherwise).
+- **Not used:** automatic retries.
+
+**Lock-order requirements now enforced for the legacy PATCH:**
+1. discover the assignee without a lock;
+2. check ownership;
+3. lock `User` rows (assignee + actor, ascending id, one statement, `FOR SHARE`);
+4. lock the `Assignment` (`FOR UPDATE`);
+5. revalidate (row present, assignee unchanged, actor active, same role), then apply the gate and the
+   lifecycle policy;
+6. UPDATE the status only, then write the audit in the same transaction.
+
+**Final verification (after the fix):**
+
+| Check | Result |
+|---|---|
+| Offline suites | 1,343/1,343 (legacy-gate 135, assignments 74, summary 13, employees 172, permissions 215, workload 402, dev-auth 41, scheduling-sql 218, target guard 73) |
+| `tsc`, lint, production build (dummy database URLs, no connection attempt) | pass |
+| HTTP: `verify:assignments` / `verify:employees` / `verify:dev-auth` | 292/292, 245/245, 60/60 |
+| Read-only schema verification / security verification | 190/190, 102/102 |
+| Reopen-versus-deactivation race, 20 rounds with alternating head start | 20/20 overlapping; 10 reopen-first (200 then 200), 10 deactivation-first (200, then reopen 409 `ASSIGNEE_INACTIVE`); 0 deadlocks; 0 HTTP 5xx; one reopen audit per successful reopen |
+| Parallel legacy PATCHes on a scheduled row / on a cancelled row | 5/5 and 5/5 → 409; rows byte-identical; no audit record |
+| Server log for the whole run | 0 HTTP 5xx, 0 `40P01`, 0 `P2024`/`P2034`. The only Prisma errors were the 2 deliberate duplicate-Telegram-ID tests (409). |
+
+**Database compared with the baseline.**
+- **Unchanged:**
+  - User, EmployeeProfile, Assignment and the 4 scheduling tables: count, content (excluding `updatedAt`) and
+    ids;
+  - every user's active status and role.
+- **No synthetic records remain.**
+- **Expected history:** +199 `AuditEvent` rows, kept by design:
+
+  | Action | Count |
+  |---|---|
+  | `employee.deactivate` | 51 |
+  | `employee.activate` | 49 |
+  | `assignment.status_change` | 35 |
+  | `assignment.create` | 21 |
+  | `employee.profile.update` | 21 |
+  | `auth.dev_login` | 16 |
+  | `employee.register` | 6 |
+
+  Demo accounts that were deactivated and reactivated have a newer `updatedAt`.
+
+**Session-revocation side effect (existing test design, not a Stage 3.0 defect).**
+- **What happened:** the one `AuthSession` that existed before the run (demo account `dev-manager-001`) was
+  revoked.
+- **Why:** the existing `verify:employees` race "two managers deactivate each other" has a random winner. In
+  this run manager-02 won, and deactivating manager-01 correctly revoked all of manager-01's sessions. In Stage
+  2D the other manager lost, so that session survived.
+- **Effect:** session tokens are stored only as hashes, so the session cannot be restored. Its user has to sign
+  in again.
+- **Follow-up:** this led to the mandatory test-isolation requirement in §19. Destructive employee tests must use
+  dedicated synthetic accounts, never the existing demo accounts.
+
+**Limitations.**
+- **Deactivation is not yet blocked by open work** (Stage 3.3). The reopen-versus-deactivation race will be
+  re-specified then.
+- **Legacy `CANCELLED` rows** can only be created by the Stage 3.5 cancel endpoint. Until then they exist only
+  as test fixtures.
+- **Verification ran on the personal dev database only;** the shared database is not migrated.

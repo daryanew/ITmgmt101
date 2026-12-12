@@ -327,7 +327,39 @@ employee.register 4); their 13 test sessions were deleted.
 - No `prisma db push` against a migrated database (§9). `CANCELLED` is permanent (§7).
 - A Supabase restore with `--no-owner` was not exercised (the local test kept owners to verify them); the
   local instance approximates Supabase (no Supabase schemas, extensions, event triggers or pooler).
-- Service-level rules and concurrency are Stage 3; the legacy compatibility gate (design §23.6) must be in
-  place before scheduled or `CANCELLED` rows are written.
+- Service-level rules and concurrency are Stage 3. The legacy compatibility gate (design §23.6) is now
+  implemented and verified (Stage 3.0, design §23.13).
 - Retention (§4.2): keep the pre-Stage-2C backup until Stage 2D is accepted and the scheduling schema has been
   stable for at least two weeks.
+
+### 10.5 Stage 3.0 database verification (2026-12-12, personal database only)
+
+No schema change; the migration files are unchanged.
+
+**Order of the run:**
+1. Target guard 73/73, then a read-only baseline snapshot.
+2. HTTP suites against `npm run dev:local`.
+3. Read-only schema verification (`db:scheduling:verify -- --expect-ref kvfultpnrzixxllsxbwl`) and security
+   verification.
+4. Read-only final snapshot.
+
+**Results:**
+- **Checks:** assignments 292/292, employees 245/245, dev-auth 60/60, schema 190/190, security 102/102.
+- **Reopen versus deactivation, 20 rounds:** every round overlapped, both transaction orders occurred (10 and
+  10), 0 deadlocks, 0 HTTP 5xx.
+- **First run:** it exposed a lock-order deadlock (40P01) in the legacy PATCH. That was fixed before the
+  results above (design §15, §23.13).
+- **Data after the run:**
+  - no synthetic rows remain;
+  - User, EmployeeProfile, Assignment and the scheduling tables are identical to the baseline (excluding
+    `updatedAt`);
+  - +199 `AuditEvent` rows were added, kept by design.
+
+**Side effect:** the one `AuthSession` that existed before the run (demo account `dev-manager-001`) was revoked
+by the existing employees-suite mutual-deactivation race. That is the correct deactivation behaviour, but it
+shows the test design is not isolated.
+
+**Mandatory for future runs (design §19):**
+- Destructive employee tests use dedicated synthetic accounts, not demo accounts.
+- Until the existing suites are migrated, expect that sessions of demo accounts which existed before the run
+  may be revoked. Sign out of the browser before the HTTP suites, or be ready to sign in again.

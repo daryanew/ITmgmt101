@@ -600,6 +600,13 @@ h1 {
   color: #526e3d;
 }
 
+/* Cancelled legacy assignments are read-only (docs/SCHEDULING_DESIGN.md §23.6). */
+.status-cancelled {
+  background: #efefef;
+  color: #6f6f6f;
+  text-decoration: line-through;
+}
+
 .assignment-section .empty-state,
 .workspace-panel > .empty-state {
   padding: 18px;

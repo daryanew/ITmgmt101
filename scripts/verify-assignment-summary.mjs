@@ -82,7 +82,8 @@ const shape = (todo, inProgress, done) => ({ TODO: todo, IN_PROGRESS: inProgress
   const s = await summarize([group("TODO", 3), group("IN_PROGRESS", 2), group("DONE", 5)]);
   check("legacy counts unchanged", same(s, shape(3, 2, 5)), JSON.stringify(s));
   check("legacy total unchanged without CANCELLED", s?.total === 10);
-  check("query scoped to the employee", same(globalThis.__summaryCalls[0]?.where, { assigneeId: "worker-1" }));
+  // Stage 3.0 (§23.6 item 4): the legacy summary counts legacy assignments only.
+  check("query scoped to the employee's legacy assignments", same(globalThis.__summaryCalls[0]?.where, { assigneeId: "worker-1", shiftId: null }));
 }
 // 2. CANCELLED alone: zero legacy counts and zero total.
 {
