@@ -1076,7 +1076,8 @@ actual start and end, breaks, actual travel where applicable, working time and a
 (no report) --submit--> SUBMITTED --approve----------> APPROVED   -> AttendanceRecord (source EMPLOYEE_REPORT_APPROVED)
                          |  \--correct (reason)------> CORRECTED  -> AttendanceRecord with the manager's values
                          |                                            (source EMPLOYEE_REPORT_CORRECTED; report kept unchanged)
-                         |--return (reason code)---> RETURNED --employee submits v+1--> SUBMITTED
+                         |--return (reason code)---> RETURNED --employee submits v+1--> SUPERSEDED
+                         |                                            (keeps reviewer, reason, comment; v+1 is SUBMITTED)
                          \--employee resubmits before review--> SUPERSEDED (v+1 is SUBMITTED)
 manager may at any time: record attendance independently (source MANAGER_RECORDED), including NO_SHOW / EXCUSED_ABSENCE
 ```

@@ -556,5 +556,9 @@ rebuilt partial index) and SHARE ROW EXCLUSIVE on `User`; `lock_timeout` makes i
 - `rollback/005_compensate_attendance.sql` (runner flag `--confirm-destructive-rollback`, separate approval)
   works only while the three new tables are empty, no `Assignment` is `NOT_PERFORMED` and no `withdrawal` value
   is set. After the feature has been used, going back means restoring the backup, which loses later changes.
+- It locks `Shift`, `User`, `Assignment` and the three new tables before checking that they are unused, and keeps
+  the locks until it commits. Stop the application first; a lock not granted within 5s aborts with nothing changed.
+- The older `rollback/002_compensate_scheduling_schema.sql` checks without such locks: never run it while anything
+  can write to the database.
 - The enum value `NOT_PERFORMED` cannot be removed.
 - Code from before this change does not know `NOT_PERFORMED`; its Prisma Client fails on reading such a row.

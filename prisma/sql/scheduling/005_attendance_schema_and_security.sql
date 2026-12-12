@@ -297,13 +297,16 @@ ALTER TABLE public."WorkReport"
     (comment IS NULL OR (comment ~ '[^[:space:]]' AND char_length(comment) <= 500))
     AND ("returnComment" IS NULL OR ("returnComment" ~ '[^[:space:]]' AND char_length("returnComment") <= 500))
   ),
-  -- Reviewer and time exactly for a reviewed report.
+  -- Reviewer and time exactly for a reviewed report. A returned report keeps
+  -- them, with its return reason, after a resubmission supersedes it.
   ADD CONSTRAINT "WorkReport_review_chk" CHECK (
-    (status IN ('RETURNED', 'APPROVED', 'CORRECTED')) = ("reviewedAt" IS NOT NULL)
+    ("reviewedAt" IS NOT NULL) = (status IN ('RETURNED', 'APPROVED', 'CORRECTED')
+      OR (status = 'SUPERSEDED' AND "returnReasonCode" IS NOT NULL))
     AND ("reviewedAt" IS NULL) = ("reviewedById" IS NULL)
   ),
   ADD CONSTRAINT "WorkReport_return_chk" CHECK (
-    (status = 'RETURNED') = ("returnReasonCode" IS NOT NULL)
+    (status <> 'RETURNED' OR "returnReasonCode" IS NOT NULL)
+    AND ("returnReasonCode" IS NULL OR status IN ('RETURNED', 'SUPERSEDED'))
     AND ("returnComment" IS NULL OR "returnReasonCode" IS NOT NULL)
     AND ("returnReasonCode" IS DISTINCT FROM 'OTHER' OR "returnComment" IS NOT NULL)
   );

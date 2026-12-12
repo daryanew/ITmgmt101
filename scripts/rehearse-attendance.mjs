@@ -7,7 +7,7 @@
 // It rebuilds the local databases without the attendance migrations first and
 // leaves them in that state at the end.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -26,7 +26,10 @@ const RESTORE_DB = "iosis_restore_test";
 const TABLES = [...EXISTING_TABLES, ...NEW_TABLES];
 
 const results = [];
-const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+const check = (name, ok, detail = "") => {
+  results.push({ name, ok: Boolean(ok), detail });
+  if (!ok) console.log(`FAIL  ${name}  (${detail})`); // at once: a later step may throw
+};
 const sqlFile = (name) => readFileSync(path.join(SQL_DIR, ...name.split("/")), "utf8");
 const [m004, m005, m006] = ATTENDANCE_MIGRATION_FILES.map(sqlFile);
 const rollback = sqlFile(ATTENDANCE_ROLLBACK_FILE);
@@ -190,6 +193,101 @@ rejected(
   "Assignment_active_shift_assignee",
 );
 
+// Replacement Team Lead, then NOT_PERFORMED corrected to DONE, as the service will write it.
+const rowOf = (id) => `(SELECT to_jsonb(a)::text FROM public."Assignment" a WHERE id = '${id}')`;
+const historyOf = `(SELECT snapshot::text FROM public."AttendanceRevision" WHERE id = 'v1')`;
+const correction = psql(tx(`
+${set(`status = 'NOT_PERFORMED'`, "r_lead")}
+${record(absent)}
+INSERT INTO public."AttendanceRevision" (id, "attendanceRecordId", revision, snapshot, "actorId") VALUES ('v1', 'x', 1, '{"outcome":"NO_SHOW","status":"NOT_PERFORMED","isTeamLead":true}', 'r_m');
+${newLead}
+CREATE TEMP TABLE kept ON COMMIT DROP AS SELECT ${rowOf("r_new")} AS replacement, ${historyOf} AS history;
+${set(`status = 'DONE', "isTeamLead" = false`, "r_lead")}
+UPDATE public."AttendanceRecord" SET outcome = 'FULL_ATTENDANCE', "actualStartAt" = '2031-01-10 04:00+00', "actualEndAt" = '2031-01-10 12:00+00', "breakMinutes" = 30, "actualWorkingMinutes" = 450, version = 1;
+${revision("v2", 2, "'LATE_INFORMATION'", "NULL", `'{"outcome":"FULL_ATTENDANCE","status":"DONE","isTeamLead":false}'`)}
+SELECT replacement = ${rowOf("r_new")} FROM kept;
+SELECT history = ${historyOf} AND history LIKE '%"isTeamLead": true%' FROM kept;
+SELECT string_agg(id, ',') FROM public."Assignment" WHERE "shiftId" = 'r_s' AND "isTeamLead" AND status NOT IN ('CANCELLED', 'NOT_PERFORMED');`));
+check("correction with a replacement lead: replacement untouched, first revision kept, one lead", correction.ok && correction.out.split(/\r?\n/).join() === "t,t,r_new", correction.err.split("\n")[0] || correction.out);
+
+// A returned report superseded by a resubmission keeps everything but its status.
+const returned = `UPDATE public."WorkReport" SET status = 'RETURNED', "reviewedById" = 'r_m', "reviewedAt" = '2031-01-11 04:00+00', "returnReasonCode" = 'OTHER', "returnComment" = 'Check the times' WHERE id = 'w1';`;
+const supersede = `UPDATE public."WorkReport" SET status = 'SUPERSEDED' WHERE id = 'w1';`;
+const original = `(SELECT (to_jsonb(w) - 'status')::text FROM public."WorkReport" w WHERE id = 'w1')`;
+const superseded = psql(tx(`${report("w1", 1)}
+${returned}
+CREATE TEMP TABLE kept ON COMMIT DROP AS SELECT ${original} AS report;
+${supersede}
+${report("w2", 2)}
+SELECT report = ${original} AND report LIKE '%Check the times%' FROM kept;`));
+check("a superseded returned report keeps submission, reviewer, reason and comment", superseded.ok && superseded.out === "t", superseded.err.split("\n")[0] || superseded.out);
+accepted("an unreviewed report can be superseded", report("w1", 1) + supersede);
+rejected("superseded with a reason but no reviewer", report("w1", 1) + returned + `UPDATE public."WorkReport" SET status = 'SUPERSEDED', "reviewedById" = NULL, "reviewedAt" = NULL;`, "WorkReport_review_chk");
+rejected("superseded with a reviewer but no reason", report("w1", 1) + `UPDATE public."WorkReport" SET status = 'SUPERSEDED', "reviewedById" = 'r_m', "reviewedAt" = now();`, "WorkReport_review_chk");
+rejected("an approved report with a return reason", report("w1", 1) + returned + `UPDATE public."WorkReport" SET status = 'APPROVED';`, "WorkReport_return_chk");
+
+// The compensation against concurrent writers. Order is set by held locks and
+// PostgreSQL's blocking view, never by a head start.
+function session(name) {
+  const env = { ...environment(LOCAL_APP_ROLE), PGAPPNAME: name };
+  const child = spawn(path.join(BIN, "psql.exe"), [...connect(DB, LOCAL_APP_ROLE), "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-f", "-"], { env });
+  const s = { out: "", err: "", send: (sql) => child.stdin.write(`${sql}\n`), end: (sql = "") => child.stdin.end(`${sql}\n`) };
+  child.stdout.on("data", (d) => (s.out += d));
+  child.stderr.on("data", (d) => (s.err += d));
+  s.done = new Promise((resolve) => child.on("close", resolve));
+  return s;
+}
+async function until(condition, what) {
+  for (let i = 0; i < 200; i += 1) {
+    if (condition()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+const blockedBy = (waiter, holder) =>
+  one(`SELECT count(*) FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid = ANY (pg_blocking_pids(w.pid)) WHERE w.application_name = '${waiter}' AND h.application_name = '${holder}'`) !== "0";
+
+/** A writer has written but not committed when the compensation starts. */
+async function writeThenCompensate(label, write, survives, pattern) {
+  const writer = session("rh-writer");
+  writer.send(`${localCanarySql()}\nBEGIN;\n${write}\nSELECT 'written';`);
+  await until(() => writer.out.includes("written"), "the write");
+  const undo = session("rh-rollback");
+  undo.end(`${localCanarySql()}\n${CONFIRM}${rollback}`);
+  await until(() => blockedBy("rh-rollback", "rh-writer"), "the compensation to block");
+  writer.end("COMMIT;");
+  const [, status] = await Promise.all([writer.done, undo.done]);
+  check(`${label}: compensation waits, then refuses`, status !== 0 && pattern.test(undo.err), undo.err.split("\n")[0] || "unexpectedly succeeded");
+  const kept = psql(survives);
+  check(`${label}: the committed write survives`, kept.ok && kept.out === "1", kept.err.split("\n")[0] || kept.out);
+}
+await writeThenCompensate("concurrent attendance record", record(absent), `SELECT count(*) FROM public."AttendanceRecord"`, /contains 1 rows/);
+one(`DELETE FROM public."AttendanceRecord";`);
+await writeThenCompensate("concurrent withdrawal flag", set(`withdrawal = true`, "r_old"), `SELECT count(*) FROM public."Assignment" WHERE withdrawal`, /contain attendance data/);
+one(set(`withdrawal = NULL`, "r_old"));
+
+// A writer that does not finish: the compensation gives up and changes nothing.
+const stuck = session("rh-writer");
+stuck.send(`${localCanarySql()}\nBEGIN;\n${record(absent)}\nSELECT 'written';`);
+await until(() => stuck.out.includes("written"), "the write");
+const gaveUp = psql(CONFIRM + rollback);
+stuck.end("ROLLBACK;");
+await stuck.done;
+check("compensation gives up on a held lock", !gaveUp.ok && /lock timeout/.test(gaveUp.err), gaveUp.err.split("\n")[0]);
+
+// A writer arriving after the checks: it cannot commit anything the drop would lose.
+const paused = session("rh-rollback");
+paused.end(`${localCanarySql()}\n${CONFIRM}${rollback.replace("\n$pre$;\n", "\n$pre$;\nSELECT pg_sleep(3);\n")}`);
+await until(() => one(`SELECT count(*) FROM pg_stat_activity WHERE application_name = 'rh-rollback' AND wait_event = 'PgSleep'`) === "1", "the pause after the checks");
+const late = session("rh-writer");
+late.end(`${localCanarySql()}\n${record(absent)}`);
+await until(() => blockedBy("rh-writer", "rh-rollback"), "the late writer to block");
+const [undoneStatus, lateStatus] = await Promise.all([paused.done, late.done]);
+check("a writer arriving after the checks is held off and writes nothing", undoneStatus === 0 && lateStatus !== 0 && /does not exist/.test(late.err), `${paused.err} ${late.err}`.split("\n")[0]);
+check("that compensation restored the previous catalog", catalog() === beforeCatalog);
+check("005 applies again for the checks below", psql(m005).ok);
+
+// ---------------------------------------------------------------------------
 // 5. Compensation: refused while anything uses the new objects, exact when empty.
 refused("rollback without confirmation is refused", rollback, /explicit operator confirmation/);
 one(record(absent));

@@ -344,6 +344,8 @@ check("scope", "no secrets in the SQL files", !/postgres(ql)?:\/\/|supabase\.co|
   }
   check("attendance", "006 is read only and ends with ROLLBACK", s006[0] === "BEGIN TRANSACTION READ ONLY;" && s006.at(-1) === "ROLLBACK;");
   check("attendance", "compensation needs confirmation and refuses used objects", /iosis\.confirm_compensate_005/.test(cBack) && /restore from backup instead/.test(cBack) && /contain attendance data/.test(cBack));
+  const locked = cBack.indexOf(`LOCK TABLE public."User", public."Assignment", public."WorkReport", public."AttendanceRecord", public."AttendanceRevision" IN ACCESS EXCLUSIVE MODE;`);
+  check("attendance", "compensation locks before it counts", /BEGIN ISOLATION LEVEL READ COMMITTED;/.test(cBack) && locked > 0 && locked < cBack.indexOf("count(*)"));
   check("attendance", "compensation never grants, cascades or disables RLS", !/\bGRANT\b|\bCASCADE\b|DISABLE ROW LEVEL SECURITY/i.test(cBack) && sBack.at(-1) === "COMMIT;");
   const stage2Index = s002.find((s) => s.startsWith('CREATE UNIQUE INDEX "Assignment_active_team_lead"'));
   check("attendance", "compensation restores the Team Lead index of 002 verbatim", sBack.includes(stage2Index));
