@@ -9,9 +9,10 @@
 //  - Metadata holds codes, ids, numbers, booleans and ISO timestamps only -
 //    never free text (reasons, comments, notes stay in their own columns and
 //    out of the audit log). Per-action key allowlists keep the shape stable.
-//  - ONE approved exception (2026-12-12): the manager's mandatory reason for
-//    completing never-started work (N9) and for resetting work (N11) has no
-//    column of its own, so `reason` of exactly those two actions is free text.
+//  - ONE approved exception (2026-12-12): the mandatory reason for completing
+//    never-started work (N9, managers) and for resetting work (N11, assignee
+//    or manager) has no column of its own, so `reason` of exactly those two
+//    actions is free text. No API returns audit records.
 //  - The AuditEvent INSERT references the actor (AuditEvent.actorId -> User),
 //    so the actor's User row must already be locked by the transaction's single
 //    User lock statement (Stage 3.0 deadlock finding, §15). This is asserted
@@ -24,7 +25,7 @@ import type { LockSession } from "./locks";
 /** Approved scheduling audit actions and the metadata keys each may carry (§14). */
 export const SCHEDULING_AUDIT_ACTIONS = {
   "shift.create": ["status", "kind", "startsAt", "endsAt", "headcount", "requirementCodes"],
-  "shift.update": ["fields", "version", "requirementCodes", "quantitiesBefore", "quantitiesAfter", "headcountBefore", "headcountAfter"],
+  "shift.update": ["fields", "version", "requirementCodes", "quantitiesBefore", "quantitiesAfter", "headcountBefore", "headcountAfter", "startsAtBefore", "endsAtBefore", "startsAtAfter", "endsAtAfter"],
   "shift.cancel": ["cancelledAssignmentIds", "version"],
   "shift.long_duration_ack": ["startsAt", "endsAt"],
   "assignment.create": ["shiftId", "assigneeId", "dutySpecialization", "isTeamLead", "warningTypes"],
@@ -34,7 +35,7 @@ export const SCHEDULING_AUDIT_ACTIONS = {
   "assignment.manager_complete": ["from", "to", "reason"],
   "assignment.cancel": ["from", "shiftId", "viaShiftCancel"],
   "assignment.reassign": ["replacedAssignmentId", "newAssignmentId", "fromAssigneeId", "toAssigneeId"],
-  "assignment.reschedule": ["effect", "previousResponse"],
+  "assignment.reschedule": ["shiftId", "effect", "previousResponse", "previousResponseSource", "previousRespondedAt", "previousRespondedById", "previousStartsAt", "previousEndsAt"],
   "assignment.lead_change": ["shiftId", "previousLeadAssignmentId", "newLeadAssignmentId"],
   "assignment.travel_cover": ["side", "coveredById", "previousCoveredById"],
   "scheduling.override": ["warningType", "relatedId"],

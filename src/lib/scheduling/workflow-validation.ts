@@ -3,7 +3,9 @@
 
 import { normalizeReason } from "../assignments/lifecycle";
 import { asObject, invalid, version } from "./assignment-validation";
+import { TECHNICAL_MAX_OFFSET_MINUTES, TECHNICAL_MAX_TRAVEL_MINUTES } from "./effective-time";
 import { SchedulingError } from "./errors";
+import { parseInstant } from "../time/business-time";
 import { SCHEDULING_WARNINGS, type SchedulingWarningType, isOneOf } from "./types";
 
 export const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -74,6 +76,65 @@ export function parseTeamLead(body: unknown): TeamLeadInput {
   };
   return { assignmentId: id("assignmentId"), expectedLeadAssignmentId: id("expectedLeadAssignmentId") };
 }
+
+export type ReschedulePreviewInput = { startsAt: Date; endsAt: Date; expectedVersion: number };
+export type RescheduleApplyInput = ReschedulePreviewInput & { previewFingerprint: string; longDurationAckReason: string | null };
+export type TimingInput = { expectedVersion: number; startOffsetMinutes?: number; endOffsetMinutes?: number; travelBeforeMinutes?: number; travelAfterMinutes?: number };
+export type EndAdjustmentInput = { expectedVersion: number; endOffsetMinutes?: number; travelAfterMinutes?: number };
+
+function newInterval(input: Record<string, unknown>): ReschedulePreviewInput {
+  const at = (field: "startsAt" | "endsAt") => {
+    const parsed = parseInstant(input[field]);
+    if (!parsed.ok) throw new SchedulingError("INVALID_SCHEDULE", `${field} must be an ISO-8601 time with Z or an offset, between 2000 and 2099.`, { fields: [field] });
+    return new Date(parsed.value);
+  };
+  const startsAt = at("startsAt");
+  const endsAt = at("endsAt");
+  if (endsAt <= startsAt) throw new SchedulingError("INVALID_SCHEDULE", "The shift must end after it starts.", { fields: ["endsAt"] });
+  return { startsAt, endsAt, expectedVersion: version(input.expectedVersion) };
+}
+
+export function parseReschedulePreview(body: unknown): ReschedulePreviewInput {
+  return newInterval(asObject(body, ["startsAt", "endsAt", "expectedVersion"]));
+}
+
+export function parseRescheduleApply(body: unknown): RescheduleApplyInput {
+  const input = asObject(body, ["startsAt", "endsAt", "expectedVersion", "previewFingerprint", "longDurationAckReason"]);
+  const interval = newInterval(input);
+  if (typeof input.previewFingerprint !== "string" || !/^[0-9a-f]{64}$/.test(input.previewFingerprint)) {
+    invalid("previewFingerprint", "Preview the change first and send its previewFingerprint.");
+  }
+  return {
+    ...interval,
+    previewFingerprint: input.previewFingerprint,
+    longDurationAckReason: input.longDurationAckReason === undefined ? null : requiredReason(input.longDurationAckReason, "longDurationAckReason"),
+  };
+}
+
+const OFFSETS = ["startOffsetMinutes", "endOffsetMinutes"] as const;
+const TRAVEL = ["travelBeforeMinutes", "travelAfterMinutes"] as const;
+
+function timing<T extends TimingInput>(body: unknown, allowed: ReadonlyArray<(typeof OFFSETS)[number] | (typeof TRAVEL)[number]>): T {
+  const input = asObject(body, ["expectedVersion", ...allowed]);
+  const out: Record<string, number> = { expectedVersion: version(input.expectedVersion) };
+  for (const field of allowed) {
+    const value = input[field];
+    if (value === undefined) continue;
+    const travel = (TRAVEL as readonly string[]).includes(field);
+    const max = travel ? TECHNICAL_MAX_TRAVEL_MINUTES : TECHNICAL_MAX_OFFSET_MINUTES;
+    const min = travel ? 0 : -max;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+      invalid(field, `${field} must be a whole number of minutes from ${min} to ${max}.`);
+    }
+    out[field] = value;
+  }
+  if (Object.keys(out).length === 1) throw new SchedulingError("VALIDATION_FAILED", "Send at least one field to change.");
+  return out as unknown as T;
+}
+
+export const parseTiming = (body: unknown) => timing<TimingInput>(body, [...OFFSETS, ...TRAVEL]);
+/** Only the end can move: the end offset and the travel home. */
+export const parseEndAdjustment = (body: unknown) => timing<EndAdjustmentInput>(body, ["endOffsetMinutes", "travelAfterMinutes"]);
 
 export function parseTravelCover(body: unknown): TravelCoverInput {
   const input = asObject(body, ["side", "transportAssignmentId", "expectedVersion"]);

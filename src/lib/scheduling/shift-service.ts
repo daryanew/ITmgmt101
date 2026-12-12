@@ -76,7 +76,7 @@ async function lockActor(locks: LockSession, actor: ShiftActor, assigneeIds: rea
  * while the shift is locked (their writers lock the shift); if one does, the
  * operation is refused instead of working on an incomplete set.
  */
-async function lockActiveStaffing(
+export async function lockActiveStaffing(
   tx: Tx,
   locks: LockSession,
   actor: ShiftActor,
@@ -99,7 +99,7 @@ async function lockActiveStaffing(
 }
 
 /** The shift exists, is not cancelled and is still the version the caller saw. */
-function requireMutable(shift: ShiftRecord | null, expectedVersion: number): ShiftRecord {
+export function requireMutable(shift: ShiftRecord | null, expectedVersion: number): ShiftRecord {
   if (!shift) throw notFound();
   if (shift.status === "CANCELLED") throw new SchedulingError("SHIFT_CANCELLED", "A cancelled shift cannot be changed.");
   if (shift.version !== expectedVersion) {

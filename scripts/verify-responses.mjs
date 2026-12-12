@@ -142,6 +142,32 @@ await refused("progress: declined", () => progress("a1", "IN_PROGRESS"), "TRANSI
 
 // ---- the audit exception is exactly two actions wide ----
 const entry = (action, metadata) => () => audit.validateSchedulingAuditEntry({ action, entityType: "Assignment", entityId: "a1", metadata });
+
+// The N9/N11 exception, checked against every approved action and key.
+const EXCEPTION = ["assignment.manager_complete", "assignment.progress_correction"];
+const accepted = [];
+for (const [action, keys] of Object.entries(audit.SCHEDULING_AUDIT_ACTIONS)) {
+  for (const key of new Set([...keys, "reason", "comment", "note"])) {
+    for (const value of ["free text here", "Sick.\nSee note", ["free text here"], { text: "x" }]) {
+      if ((await code(entry(action, { [key]: value }))) === undefined) accepted.push(`${action}.${key}:${typeof value}`);
+    }
+  }
+}
+check(
+  "audit: free text accepted only as the reason of the two approved actions",
+  JSON.stringify([...new Set(accepted)].sort()) === JSON.stringify(EXCEPTION.map((a) => `${a}.reason:string`)),
+  accepted.join(", "),
+);
+for (const action of EXCEPTION) {
+  check(`audit: ${action} still bounds its reason`, (await code(entry(action, { reason: "   " }))) === "FREE_TEXT_METADATA" && (await code(entry(action, { reason: "x".repeat(501) }))) === "FREE_TEXT_METADATA");
+}
+
+// Visibility: nothing in the application reads audit records back.
+const { readdirSync, readFileSync } = await import("node:fs");
+const readers = readdirSync("src", { recursive: true })
+  .filter((file) => /\.(ts|tsx|mjs)$/.test(file))
+  .filter((file) => /auditEvent\s*\.\s*(find|count|aggregate|groupBy)|FROM\s+"AuditEvent"|auditEvents\s*:/i.test(readFileSync(`src/${file}`, "utf8")));
+check("audit: no application code reads audit records", readers.length === 0, readers.join(", "));
 check("audit: free-text reason allowed for N9 and N11", !(await code(entry("assignment.manager_complete", { reason: "free text here" }))) && !(await code(entry("assignment.progress_correction", { reason: "free text here" }))));
 check("audit: free text refused elsewhere", (await code(entry("availability.create", { reason: "free text here" }))) === "FREE_TEXT_METADATA" && (await code(entry("assignment.status_change", { from: "free text here" }))) === "FREE_TEXT_METADATA");
 

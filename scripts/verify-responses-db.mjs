@@ -86,6 +86,34 @@ await runDbSuite({ tag: "respond", title: "response and progress" }, async (h) =
     const four = await pending(w1, "ACCEPTED", { startsAt: two.shift.startsAt });
     const gated = await h.http("POST", `/api/assignments/${three.row.id}/respond`, w1.id, body);
     check("H gated acceptance 409 with codes only", gated.status === 409 && gated.body.code === "ACCEPTANCE_GATED" && gated.body.details.relatedIds.includes(four.row.id), `status=${gated.status}`);
+
+    // The N9 / N11 reason is stored in the audit log and returned by no endpoint.
+    const five = await pending(w1, "ACCEPTED");
+    const at = `/api/assignments/${five.row.id}`;
+    const marker = "Synthetic confidential reason";
+    check("H N9 refused for a worker", (await h.http("POST", `${at}/progress`, w1.id, { status: "DONE", expectedVersion: 0, reason: `${marker} w` })).status === 403);
+    const seen = [];
+    seen.push(await h.http("POST", `${at}/progress`, w1.id, { status: "IN_PROGRESS", expectedVersion: 0 }));
+    seen.push(await h.http("POST", `${at}/progress`, w1.id, { status: "TODO", expectedVersion: 1, reason: `${marker} N11` }));
+    seen.push(await h.http("POST", `${at}/progress`, m1.id, { status: "DONE", expectedVersion: 2, reason: `${marker} N9` }));
+    check("H N9 and N11 succeed", seen.every((r) => r.status === 200), seen.map((r) => r.status).join());
+    const stored = await admin.auditEvent.findMany({ where: { entityId: five.row.id } });
+    check("H N9 and N11 reasons are in the audit log", stored.filter((e) => e.metadata?.reason?.startsWith(marker)).length === 2);
+    for (const [who, route] of [
+      [w1, "/api/me/schedule"],
+      [w1, "/api/assignments"],
+      [w1, `/api/shifts/${five.shift.id}/crew`],
+      [w2, "/api/me/schedule"],
+      [m1, "/api/assignments"],
+      [m1, `/api/shifts/${five.shift.id}`],
+      [m1, `/api/shifts/${five.shift.id}/staffing`],
+      [m1, `${at}/conflicts`],
+    ]) {
+      const response = await h.http("GET", route, who.id);
+      check(`H no reason in GET ${route.replace(five.shift.id, ":shift").replace(five.row.id, ":id")} (${who.role})`, response.status === 200 && !JSON.stringify(response.body).includes(marker), `status=${response.status}`);
+      seen.push(response);
+    }
+    check("H no reason in any progress response", !JSON.stringify(seen.map((r) => r.body)).includes(marker));
   }
 
   // ------------------------------------------------------------ concurrency

@@ -175,7 +175,7 @@ export async function updateScheduledProgress(actor: AssignmentActor, assignment
       action: decision.audit,
       entityType: "Assignment",
       entityId: assignmentId,
-      // N9 / N11: the mandatory reason is kept with the audit record (managers only).
+      // N9 / N11: the mandatory reason is kept with the audit record, which no API returns.
       metadata: { from: decision.from, to: decision.to, ...(decision.reason ? { reason: decision.reason } : {}) },
     });
     return true;
