@@ -11,7 +11,7 @@ import type { Prisma } from "@prisma/client";
 import { AuthorizationError, authorizationErrorResponse, recordAudit, type AuthenticatedUser } from "@/lib/auth/authorize";
 import { canAccessRecord, hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/prisma";
-import { assignmentStatuses, type AssignmentStatus } from "@/lib/operations-types";
+import { assignmentStatuses, isAssignmentStatus, type AssignmentStatus } from "@/lib/operations-types";
 import {
   isAllowedTransition,
   type AssignmentCreateInput,
@@ -191,6 +191,8 @@ export async function getAssignmentSummary(viewer: Viewer, userId: string): Prom
   const summary = Object.fromEntries(assignmentStatuses.map((status) => [status, 0])) as AssignmentSummary;
   summary.total = 0;
   for (const group of groups) {
+    // CANCELLED (scheduling) is not a legacy task status: excluded from counts and total.
+    if (!isAssignmentStatus(group.status)) continue;
     summary[group.status] = group._count._all;
     summary.total += group._count._all;
   }

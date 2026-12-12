@@ -17,7 +17,14 @@
     "verify:permissions": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-permissions.mjs",
     "verify:assignments": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env scripts/verify-assignments.mjs",
     "verify:employees": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env scripts/verify-employees.mjs",
-    "verify:workload": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-workload.mjs"
+    "verify:workload": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-workload.mjs",
+    "verify:assignment-summary": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-assignment-summary.mjs",
+    "verify:scheduling-sql": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-scheduling-sql.mjs",
+    "verify:db-target-guard": "node scripts/verify-db-target-guard.mjs",
+    "db:scheduling:run": "node --env-file=.env scripts/db-scheduling-run.mjs",
+    "db:scheduling:backup": "node --env-file=.env scripts/db-scheduling-backup.mjs",
+    "db:scheduling:verify": "node --env-file=.env scripts/verify-db-scheduling.mjs",
+    "db:scheduling:integrity": "node --env-file=.env scripts/verify-db-scheduling-integrity.mjs"
   },
   "dependencies": {
     "@prisma/client": "^6.19.0",

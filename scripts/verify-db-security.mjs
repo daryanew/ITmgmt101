@@ -19,16 +19,31 @@ import { PrismaClient } from "@prisma/client";
 import { checkDevDatabase } from "../src/lib/dev/dev-environment.mjs";
 
 // Every application table. A new Prisma model must be added here together
-// with its RLS script (see prisma/sql/secure-*.sql).
-const TABLES = ["User", "AuthSession", "AuditEvent", "EmployeeProfile", "Assignment"];
+// with its RLS script (see prisma/sql/secure-*.sql). The four scheduling tables
+// are secured by prisma/sql/scheduling/002_scheduling_schema_and_security.sql.
+const SCHEDULING_TABLES = ["Shift", "ShiftRequirement", "SchedulingOverride", "EmployeeUnavailability"];
+const TABLES = ["User", "AuthSession", "AuditEvent", "EmployeeProfile", "Assignment", ...SCHEDULING_TABLES];
 const PUBLIC_ROLES = ["anon", "authenticated"];
+// The scheduling tables grant nothing to service_role either (design M2); only
+// the owner postgres holds privileges. Existing tables keep service_role=Dxtm.
+const SCHEDULING_TABLE_ACL = "{postgres=arwdDxtm/postgres}";
 const ALL_TABLE_PRIVILEGES = "SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN";
 const TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 };
 const WRITE_TEST_ACTION = "security.verify.write-test";
 
 // Statements executed as the public roles. They never change data:
 // "WHERE false" matches no rows, and every transaction is rolled back anyway.
-const KEY_COLUMN = { User: "id", AuthSession: "id", AuditEvent: "id", EmployeeProfile: "userId", Assignment: "id" };
+const KEY_COLUMN = {
+  User: "id",
+  AuthSession: "id",
+  AuditEvent: "id",
+  EmployeeProfile: "userId",
+  Assignment: "id",
+  Shift: "id",
+  ShiftRequirement: "id",
+  SchedulingOverride: "id",
+  EmployeeUnavailability: "id",
+};
 const BLOCKED_OPERATIONS = [
   ["SELECT", (table) => `SELECT count(*)::int AS n FROM public."${table}"`],
   ["UPDATE", (table) => `UPDATE public."${table}" SET "${KEY_COLUMN[table]}" = "${KEY_COLUMN[table]}" WHERE false`],
@@ -179,6 +194,23 @@ for (const role of PUBLIC_ROLES) {
   }
 }
 
+// ------------------------------------------------------------------ 4b. Scheduling tables: no service_role privileges
+for (const table of SCHEDULING_TABLES) {
+  const name = `service_role holds no privileges on "${table}"`;
+  try {
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT has_table_privilege('service_role', $1, $2) AS has_any,
+              has_any_column_privilege('service_role', $1, 'SELECT, INSERT, UPDATE, REFERENCES') AS has_column`,
+      `public."${table}"`,
+      ALL_TABLE_PRIVILEGES,
+    );
+    const ok = rows[0]?.has_any === false && rows[0]?.has_column === false;
+    record(ok, name, ok ? "none" : `table=${rows[0]?.has_any}, column=${rows[0]?.has_column}`);
+  } catch (error) {
+    record(false, name, shortError(error));
+  }
+}
+
 // ------------------------------------------------------------------ 5. RLS, ACLs, default privileges
 try {
   const tables = await prisma.$queryRawUnsafe(
@@ -201,6 +233,9 @@ try {
       .split(",")
       .filter((entry) => PUBLIC_ROLES.some((role) => entry.startsWith(`${role}=`)));
     record(publicGrants.length === 0, `No anon/authenticated ACL entries on "${tableName}"`, publicGrants.join(" ") || "none");
+    if (SCHEDULING_TABLES.includes(tableName)) {
+      record(table.acl === SCHEDULING_TABLE_ACL, `"${tableName}" ACL is owner-only`, table.acl || "(default)");
+    }
   }
 } catch (error) {
   record(false, "RLS and table ACL checks", shortError(error));

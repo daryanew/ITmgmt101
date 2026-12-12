@@ -1,0 +1,333 @@
+# Scheduling database runbook — personal development database (Stage 2C / 2D)
+
+Owner: Member 2. Applies **only** to the personal development project **iosis-employee-dev**
+(Supabase project ref `kvfultpnrzixxllsxbwl`, region eu-west-1).
+
+> **Status (2026-12-12): Stage 2C and 2D completed on the personal development database** — backup and
+> local restore test (§4), migrations 001–003 (§5, apply log §8), Stage 2D verification (§10). The commands
+> stay **not authorized by default**: any further backup, migration, rollback, restore, read-only database
+> verification or write test still needs its own explicit approval.
+> Never run anything here against the shared team project **iosis-operations-hub-dev**
+> (`tcbkruwunvwmmeulmsee`, ap-northeast-2) or against production. The scripts refuse both, but the
+> rule does not depend on the scripts.
+
+Design and decisions: [../SCHEDULING_DESIGN.md](../SCHEDULING_DESIGN.md) (§23). SQL files:
+[`prisma/sql/scheduling/`](../../prisma/sql/scheduling/README.md). Team warning about `db push`:
+[SCHEDULING_DB_PUSH_WARNING.md](SCHEDULING_DB_PUSH_WARNING.md).
+
+---
+
+## 1. Stage 2C gate (all eight items required, in this order)
+
+| # | Gate item | How it is shown |
+|---|---|---|
+| 1 | Personal target positively verified | §3: guard dry run prints project `kvfultpnrzixxllsxbwl`, session pooler or direct |
+| 2 | Backup tools available | §2: `pg_dump --version` and `pg_restore --version` show 17.x or newer |
+| 3 | Backup procedure approved | this document reviewed |
+| 4 | Fresh manual backup created (separate authorization) | §4 |
+| 5 | Backup integrity and contents verified | §4.4 output: size, SHA-256, `pg_restore --list` assessment without errors |
+| 6 | Recovery limitations understood | §7 |
+| 7 | Restoration strategy accepted | §6 |
+| 8 | Explicit migration approval | written approval for §5 |
+
+Stage 2C must not begin while any item is open.
+
+All eight items were closed on 2026-12-12 before Stage 2C (items 6–7 after a successful local restore test, §10).
+
+## 2. PostgreSQL client tools (Windows)
+
+Status on the development machine: PostgreSQL **17.12** client tools installed in
+`C:\Program Files\PostgreSQL\17\bin` (2026-12-12; that install has no `share` folder, so it cannot run a server).
+The local restore test used the portable EDB 17.12 binaries in `C:\Tools\pgsql-17.12` (signed by EnterpriseDB).
+
+**Required:** `pg_dump` (create the backup) and `pg_restore` (read and verify the archive; restore only in an
+emergency). `psql` is optional; the migrations themselves run through the local Prisma CLI.
+
+**Version:** the server is PostgreSQL **17.12**. `pg_dump` must be the **same major version or newer** than
+the server (17.x or 18.x); an older `pg_dump` refuses to dump a newer server. Use the same version for
+`pg_restore`. Recommended: the latest PostgreSQL **17.x**.
+
+**Install only the client tools (choose one):**
+
+1. *Installer:* EDB's Windows installer for PostgreSQL 17
+   (https://www.enterprisedb.com/downloads/postgres-postgresql-downloads → 17.x, Windows x86-64). In
+   "Select Components" tick **only "Command Line Tools"**; untick PostgreSQL Server, pgAdmin 4 and Stack
+   Builder. No database service is installed. Files go to `C:\Program Files\PostgreSQL\17\bin`.
+2. *Zip archive, no installer:* EDB binaries page (https://www.enterprisedb.com/download-postgresql-binaries)
+   → 17.x Windows x86-64 zip; extract it to a folder of your choice (for example
+   `C:\Tools\pgsql-17`); the tools are in `pgsql\bin`. Do not start any server from it.
+
+**PATH:** not required. The backup script accepts `--pg-bin "<folder with pg_dump.exe>"`. Optionally add
+the `bin` folder to your user PATH (Settings → System → About → Advanced system settings → Environment
+Variables → Path → New) and open a new terminal.
+
+**Verify (local, no database contact):**
+
+```powershell
+& "C:\Program Files\PostgreSQL\17\bin\pg_dump.exe" --version     # pg_dump (PostgreSQL) 17.x
+& "C:\Program Files\PostgreSQL\17\bin\pg_restore.exe" --version  # pg_restore (PostgreSQL) 17.x
+```
+
+Compatibility: major 17 (or 18) works with server 17.12; the backup script refuses anything older than 17.
+
+## 3. Target verification (fail-closed guard)
+
+`scripts/lib/db-target-guard.mjs` accepts a run only when **all** of these agree:
+
+- the code-reviewed constant `TRUSTED_PERSONAL_DEV_REF` (`kvfultpnrzixxllsxbwl`, from the Stage 2A audit);
+- the operator's `--expect-ref` for this run;
+- `DEV_DATABASE_PROJECT_REF`;
+- the project ref parsed from `DATABASE_URL` **and** from `DIRECT_URL` (if set).
+
+It refuses: the shared ref, unknown refs, mismatches between the URLs, a pooler region other than eu-west-1,
+`NODE_ENV=production`, any `VERCEL*` variable, multiple hosts, non-Supabase hosts, unexpected ports or
+database names, query parameters that could redirect the connection (`host`, `hostaddr`, `port`, `options`,
+`service`, `dbname`, `user`, …), `sslmode` other than require / verify-ca / verify-full, and — for
+migrations, backups and write tests — the transaction pooler (port 6543 or `pgbouncer=true`).
+
+The execution wrapper then runs the command with a **rebuilt environment** in which `DATABASE_URL` and
+`DIRECT_URL` are both the single validated URL, and inherited `PG*`, `PRISMA_*`, `NODE_OPTIONS` and
+`SHADOW_DATABASE_URL` variables are removed. It refuses a `prisma.config.*` file and any datasource other than
+`env("DATABASE_URL")` / `env("DIRECT_URL")`. No URL is ever placed on a command line or printed; output is
+redacted. Offline tests: `npm.cmd run verify:db-target-guard` (58 checks, synthetic URLs only).
+
+**Dry run (no database contact):**
+
+```powershell
+node --env-file=.env scripts/db-scheduling-run.mjs --expect-ref kvfultpnrzixxllsxbwl --file 001_assignment_status_cancelled.sql
+```
+
+Expected: `target: project kvfultpnrzixxllsxbwl (session-pooler, region eu-west-1, …)` and `dry run`.
+
+## 4. Manual logical backup (M7) — before Stage 2C
+
+Supabase Free Plan: no scheduled project backups and no point-in-time recovery. The backup is a **logical
+dump of schema `public`** in PostgreSQL custom format.
+
+### 4.1 What it contains — and what it does not
+
+Contains (schema `public`): the five application tables with all data; enum types; primary keys, foreign
+keys, unique constraints, CHECK constraints, ordinary and partial indexes; `ENABLE ROW LEVEL SECURITY` and
+policies (none exist); table ownership and privileges (the `ACL` entries, for example `service_role`'s
+`Dxtm` and the absence of `anon` / `authenticated`).
+
+Not contained — a logical `public` dump is **not** a full Supabase project backup:
+- other schemas (`auth`, `storage`, `realtime`, `extensions`, `graphql`, `supabase_functions`, …) — the
+  application does not use them (it uses its own `User` / `AuthSession` tables via Prisma);
+- cluster-level objects: roles (`postgres`, `anon`, `authenticated`, `service_role`), role memberships and
+  passwords — they exist in every Supabase project;
+- database-level settings (for example `TimeZone`), extensions and their objects;
+- default privileges (`ALTER DEFAULT PRIVILEGES`) may not be included for a schema-scoped dump; check the
+  `--list` output for `DEFAULT ACL` entries and do not rely on it;
+- Supabase project configuration (API keys, auth settings, network rules).
+
+### 4.2 Sensitive content and storage
+
+The dump contains employee names, Telegram identifiers, usernames, phone numbers, manager notes, session
+records and the full audit history. Treat it as **confidential personal data**:
+
+- store it **outside the Git repository** and **outside cloud-synchronized folders** (OneDrive, Dropbox,
+  Google Drive, iCloud). On Windows, *Documents* and *Desktop* are often redirected to OneDrive — use a plain
+  folder such as `C:\Users\<you>\iosis-db-backups` (the script refuses paths inside the repository or with
+  a sync-service name);
+- restrict access to your own Windows account:
+  `icacls "C:\Users\<you>\iosis-db-backups" /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F"`;
+- encrypt at rest: BitLocker on the drive, or EFS (`cipher /e "C:\Users\<you>\iosis-db-backups"`); for any
+  copy that leaves the machine use an AES-256 encrypted archive (for example 7-Zip with a strong password);
+- never commit it, upload it to GitHub, attach it to chats or print its contents;
+- **file name** (created by the script): `iosis-employee-dev_<project-ref>_<UTC timestamp>_pre-stage2c_<git short HEAD>.dump`
+  plus `<same>.dump.sha256`. No credentials in names;
+- **retention:** keep the pre-Stage-2C backup until Stage 2D is accepted and the scheduling schema has been
+  stable for at least two weeks, then delete it securely (`cipher /w` on the folder after deleting, or a
+  secure-delete tool). Keep at most the latest two backups.
+
+### 4.3 Create (separate authorization required)
+
+1. Stop the local dev server (`npm run dev:local`) so nothing writes during the dump.
+2. Baseline (read-only, needs approval for read-only access):
+   `node --env-file=.env scripts/verify-db-scheduling.mjs --expect-ref kvfultpnrzixxllsxbwl --baseline`
+   — records row counts, `AssignmentStatus` labels, RLS and ACL of the five tables (Stage 2A recorded
+   User 22, EmployeeProfile 22, AuthSession 1, AuditEvent 622, Assignment 0; those are historical numbers,
+   the new baseline is what counts).
+3. Dry run:
+   `node --env-file=.env scripts/db-scheduling-backup.mjs --expect-ref kvfultpnrzixxllsxbwl --out-dir "C:\Users\<you>\iosis-db-backups" --pg-bin "C:\Program Files\PostgreSQL\17\bin"`
+4. Create: the same command with `--execute`. It runs
+   `pg_dump --host <pooler host> --port 5432 --username postgres.<ref> --dbname postgres --schema public --format custom --no-password --lock-wait-timeout 10000 --file <file>`
+   with the password **only** in the child's `PGPASSWORD` (never on the command line), `PGSSLMODE=require`,
+   and all inherited `PG*` variables removed.
+
+### 4.4 Verify
+
+The script checks, in order: pg_dump exit code 0 → file is not empty → size → SHA-256 (written to
+`.sha256`) → `pg_restore --list` succeeds → table-of-contents assessment: `TABLE` and `TABLE DATA` for all
+five tables, the enum types, constraints, foreign keys and indexes (errors), `ROW SECURITY` and `ACL`
+entries (warnings). Re-check later without a database:
+`node scripts/db-scheduling-backup.mjs --verify-file "<file>" --pg-bin "<bin>"`.
+
+Keep these four levels apart:
+
+| Level | Meaning | How |
+|---|---|---|
+| File created | pg_dump finished without error | exit code, size, SHA-256 |
+| Archive readable | the custom-format archive is intact | `pg_restore --list` |
+| Contents complete (assessment) | expected objects and table data are listed | TOC assessment above |
+| **Restorable** | the database can actually be rebuilt | only a restore test proves it |
+
+A readable archive does **not** prove a successful restore. Recommended before Stage 2C: a restore test into
+an **isolated, disposable** PostgreSQL 17 database (a local PostgreSQL 17 server or a throwaway Supabase
+project). Creating or using such a database needs **separate approval**; it is not part of Stage 2B.
+
+## 5. Migration execution (Stage 2C — explicit approval required)
+
+Order and transaction boundaries:
+
+| Step | File | Transaction | Repeatable |
+|---|---|---|---|
+| 1 | `001_assignment_status_cancelled.sql` | own, committed (enum value must be committed before use) | no — fails with "already applied" once done |
+| 2 | `002_scheduling_schema_and_security.sql` | one atomic transaction: DDL + CHECKs + indexes + RLS + revokes + postconditions | no — preconditions fail if objects exist |
+| 3 | `003_verify_scheduling.sql` | READ ONLY, ends with ROLLBACK | yes |
+
+Procedure:
+
+1. `git status` clean except the known untracked report; HEAD is the approved checkpoint. Record the SHA-256
+   that the dry run prints for each file in the apply log (§8).
+2. Stop the local dev server. Confirm the gate (§1).
+3. Dry run each file (§3).
+4. `node --env-file=.env scripts/db-scheduling-run.mjs --expect-ref kvfultpnrzixxllsxbwl --file 001_assignment_status_cancelled.sql --execute`
+5. Same with `--file 002_scheduling_schema_and_security.sql --execute`.
+6. Same with `--file 003_verify_scheduling.sql --execute`, then the detailed report
+   `node --env-file=.env scripts/verify-db-scheduling.mjs --expect-ref kvfultpnrzixxllsxbwl`.
+7. Compare row counts with the baseline; run the Stage 2D checks and regression suites (design §23.9).
+
+**Stop conditions:** any REFUSED from the guard; any precondition or postcondition failure; a lock timeout;
+any output that is not "SUCCESS"; row counts that differ from the baseline; anything unexpected. Stop, do
+not improvise, report.
+
+**Locks:** `002` takes a short ACCESS EXCLUSIVE lock on `Assignment` and SHARE ROW EXCLUSIVE on `User`
+while foreign keys are added; `lock_timeout = 5s` makes it fail fast instead of waiting behind the
+application. No table rewrite (every added column is nullable or has a constant default).
+
+**If 001 succeeded and 002 failed** (intermediate state): the database has the extra, unused enum value
+`CANCELLED` and nothing else; `002` committed nothing (single transaction). The existing application keeps
+working with the database **as long as it runs with a Prisma Client generated from the pre-Stage-2 schema**.
+A client generated from this branch's schema selects the new `Assignment` columns and fails until `002` is
+applied — so do not start the local app from this branch in between (or regenerate the client from
+`git show b8427253:prisma/schema.prisma` temporarily). Recovery: read the error, fix the cause (for example
+lock timeout → retry when idle; precondition → investigate drift), then run **only 002** again. Never
+re-run 001; never edit the files without review (their SHA-256 is in the log).
+
+## 6. Recovery and restoration strategy
+
+| Situation | Action |
+|---|---|
+| 002 failed | Nothing to undo (atomic). Fix and re-run 002. |
+| 002 applied, scheduling objects still empty, decision to back out | `rollback/002_compensate_scheduling_schema.sql` via the runner with `--confirm-destructive-rollback` (separate approval). It refuses if any scheduling data exists. It drops the new objects; it never disables RLS or re-grants privileges. `CANCELLED` stays. |
+| Scheduling data exists and must be removed | No routine script. Needs a reviewed, approved plan (and normally the backup). |
+| Existing data damaged or lost | Restore from the backup into a **new, empty** target (recommended: a new Supabase project, or the personal project only after an explicitly approved reset of schema `public`). |
+
+Restore outline (not executed, needs approval; never against the shared database or a non-empty target):
+`pg_restore --dbname <new target> --schema public --no-owner --single-transaction --exit-on-error "<file>"`
+with credentials via `PGPASSWORD`, then verify row counts against the baseline, RLS and ACLs (`db:verify-security`,
+§5 step 6). `--no-owner` makes the restoring role (`postgres`) the owner, as today. If the restore target is a
+new project, its ref differs: changing `TRUSTED_PERSONAL_DEV_REF` requires a reviewed code change, by design.
+
+Restored `AuthSession` rows would revive old sign-in sessions; after a restore, deleting them (users sign in
+again) is recommended — as a separate, approved step.
+
+## 7. Recovery limitations
+
+- **Enum values cannot be removed** in PostgreSQL. `CANCELLED` stays after any compensation; removing it
+  would mean recreating the type and rewriting dependent columns (or restoring from backup).
+- **Populated columns and tables** cannot be dropped without losing their data; the compensating script
+  therefore refuses when data exists.
+- **Supabase-managed roles and objects** are not in a `public` dump; restoring into a non-Supabase server
+  needs the roles `anon`, `authenticated`, `service_role` created first, or ACL entries fail (use
+  `--no-acl` there and re-apply the `secure-*.sql` scripts).
+- **Versions:** restore with `pg_restore` 17+ into PostgreSQL 17 or newer; never into an older server.
+- **Non-empty targets:** restoring into a database that already has these tables fails or duplicates data;
+  `--clean` would drop existing objects — not used here.
+- **Free Plan:** no platform backup exists to fall back on; the manual dump is the only recovery point.
+
+## 8. Apply log (Stage 2C)
+
+| Date (UTC) | Operator | Target ref | File | SHA-256 | Result | Notes |
+|---|---|---|---|---|---|---|
+| 2026-12-12 05:39 | Member 2 | kvfultpnrzixxllsxbwl | backup | b0b3f996930d9b8b1462bd92f6dbe84e1fa4d4f75ab8426d97370d941d78a2c3 | SUCCESS, verified; local restore test 70/70 | `iosis-employee-dev_kvfultpnrzixxllsxbwl_20261212T053932Z_pre-stage2c_b842725.dump`, 38,453 bytes |
+| 2026-12-12 06:06 | Member 2 | kvfultpnrzixxllsxbwl | 001 | 3082212530d5e4b6563ba8a788b8f6f000213f8cad1a5f82ecc52bae7151ef81 | SUCCESS | live baseline before: User 22, EmployeeProfile 22, AuthSession 1, AuditEvent 622, Assignment 0 |
+| 2026-12-12 06:07 | Member 2 | kvfultpnrzixxllsxbwl | 002 | 6a2a790483cd94b36d7943fdee7bd55395d726187c0daccd72c9741ca57ac83f | SUCCESS | in-transaction postconditions passed |
+| 2026-12-12 06:07 | Member 2 | kvfultpnrzixxllsxbwl | 003 | 73f7f9c4b64a57ef83d353c0fbfda090e24fef39c4078fa1eac051976692f348 | SUCCESS | `verify-db-scheduling.mjs` 190/190; row counts unchanged |
+
+## 9. Constraint preservation (M9) — Stage 2D test design
+
+Prisma cannot represent the CHECK constraints, the two partial unique indexes, RLS or the privilege
+revocations (inventory: design §23.4). Two levels of evidence:
+
+1. **Read-only evidence (Stage 2D, personal database, approval needed):** a guarded, read-only
+   `prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --script`
+   shows what `db push` would execute against the migrated database. Any `DROP INDEX "Assignment_active_*"`,
+   `DROP CONSTRAINT …_chk` or other change proves a push would remove manual objects. An empty result is
+   useful evidence but **not proof** that every future push (after other schema changes) preserves them.
+2. **Execution test (needs a disposable database and separate approval):** apply 001–002 to an isolated
+   PostgreSQL 17 database, run `prisma db push` there with the same schema and then with a harmless schema
+   change, and re-run `003_verify_scheduling.sql`. Only this shows actual `db push` behaviour. It must never
+   use the shared database or the personal database.
+
+Until level 2 has been done, the rule stands: **do not run `prisma db push` against a database that
+contains the scheduling objects.**
+
+Result (2026-12-12): level 1 on the personal database — `migrate diff` empty before and after the Stage 2D
+HTTP tests. Level 2 on an isolated local PostgreSQL 17.12 copy — `db push` with the unchanged schema did
+nothing; with one harmless added column it ran only `ADD COLUMN`; all 26 CHECK constraints, both partial
+unique indexes and RLS survived and `003` passed. This covers these two cases only, so the rule above
+**stays in force** until the team tooling decision (N6).
+
+## 10. Stage 2C/2D results (2026-12-12)
+
+### 10.1 Backup and restore test
+
+- Backup: `pg_dump` 17.12, custom format, schema `public`, 38,453 bytes, SHA-256
+  `b0b3f996930d9b8b1462bd92f6dbe84e1fa4d4f75ab8426d97370d941d78a2c3`; `pg_restore --list`: 50 entries, all five
+  tables with data, enums, constraints, indexes, RLS and ACL entries, 6 default-privilege entries. Stored
+  outside Git and cloud-synchronized folders.
+- Restore test with `node scripts/local-pg-test.mjs` on an isolated local PostgreSQL 17.12
+  (127.0.0.1:54329 only; never reads `.env`; local guard and same-session canary): `--single-transaction
+  --exit-on-error` restore exit 0; **70/70** checks (row counts, enums, keys, indexes, RLS, ACLs, empty Prisma
+  diff against the schema at `b842725`, byte-identical data round trip). The test folder was deleted afterwards.
+- Local migration rehearsal: 001–003 SUCCESS as non-superuser `postgres`; 190/190; 86/86 write tests; repeat
+  runs refused; compensation returned the catalog to the pre-migration state except `CANCELLED`; lock-timeout
+  rehearsal (002 aborted after ~6 s, nothing committed, retry succeeded); `db push` test (§9).
+
+### 10.2 Stage 2C
+
+See the apply log (§8): target, backup checksum and live baseline re-verified; file hashes identical to the
+tested versions; 001, 002, 003 SUCCESS; `verify-db-scheduling.mjs` 190/190; row counts unchanged.
+
+### 10.3 Stage 2D verification — 2,103 passed checks, 0 failures
+
+| Suite | Result |
+|---|---|
+| `verify-db-scheduling-integrity.mjs --allow-writes` (one transaction, rolled back) | 86/86 |
+| `db:verify-security` (extended to all 9 tables, incl. `service_role` on the new tables) | 102/102 |
+| `verify-db-scheduling.mjs` (read-only schema, RLS, ACL, data) | 190/190 |
+| Offline: workload 402, permissions 215, assignments 68, employees 172, dev-auth 41, assignment-summary 13, scheduling-sql 218, db-target-guard 73 | 1,202/1,202 |
+| Local HTTP (`dev:local`): dev-auth 60, employees 245, assignments 218 | 523/523 |
+| Read-only `prisma migrate diff` (twice) | empty |
+| `prisma generate`, `tsc --noEmit`, `next lint`, `next build` | passed |
+
+Data after all tests (read-only snapshot, `updatedAt` excluded): User, EmployeeProfile, Assignment, AuthSession
+and the four scheduling tables are identical to before; no synthetic rows remain. Expected history: the HTTP
+suites added **126 `AuditEvent` rows** (kept by design: assignment.create 16, assignment.status_change 11,
+auth.dev_login 16, employee.activate 28, employee.deactivate 30, employee.profile.update 21,
+employee.register 4); their 13 test sessions were deleted.
+
+### 10.4 Remaining limitations
+
+- Only the personal database is migrated; the shared team database and production are not, and a client
+  generated from this branch's schema fails there.
+- No `prisma db push` against a migrated database (§9). `CANCELLED` is permanent (§7).
+- A Supabase restore with `--no-owner` was not exercised (the local test kept owners to verify them); the
+  local instance approximates Supabase (no Supabase schemas, extensions, event triggers or pooler).
+- Service-level rules and concurrency are Stage 3; the legacy compatibility gate (design §23.6) must be in
+  place before scheduled or `CANCELLED` rows are written.
+- Retention (§4.2): keep the pre-Stage-2C backup until Stage 2D is accepted and the scheduling schema has been
+  stable for at least two weeks.

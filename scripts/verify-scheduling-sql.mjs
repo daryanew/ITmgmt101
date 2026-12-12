@@ -1,0 +1,304 @@
+// Offline consistency checks for the Stage 2 scheduling migration files.
+//
+// Run with: npm run verify:scheduling-sql  (PowerShell: npm.cmd run verify:scheduling-sql)
+//
+// No database, no network, no shadow database:
+//  - `prisma migrate diff --from-schema-datamodel <file> --to-schema-datamodel <file>`
+//    compares two schema FILES (the Stage 1 checkpoint schema and the current
+//    one). It is started with dummy connection strings so it cannot reach a
+//    database even by mistake.
+//  - Everything else reads repository files and the locally generated Prisma
+//    Client enums.
+// The only file written is a temporary copy of the base schema in the OS temp
+// folder, deleted at the end.
+//
+// Checks:
+//  1. Every statement of the offline Prisma diff appears verbatim in 001/002, and
+//     002 contains no Prisma-managed object that the diff does not produce.
+//  2. The inventory (scripts/lib/scheduling-db-inventory.mjs) matches the SQL
+//     files, the Prisma schema, the generated enums and the Stage 1 literals.
+//  3. Static safety rules for forward, verification and rollback files.
+//  4. Deferred features are absent from the schema.
+
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { registerHooks } from "node:module";
+import * as inv from "./lib/scheduling-db-inventory.mjs";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    try {
+      return nextResolve(specifier, context);
+    } catch (error) {
+      if (specifier.startsWith(".") && !path.extname(specifier)) return nextResolve(`${specifier}.ts`, context);
+      throw error;
+    }
+  },
+});
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SQL_DIR = path.join(ROOT, "prisma", "sql", "scheduling");
+/** Stage 0-1 checkpoint: the schema before Stage 2. */
+const BASE_COMMIT = "b8427253ef024635bf925ddae7180f84e4887597";
+const DUMMY_URL = "postgresql://offline:offline@127.0.0.1:1/offline";
+
+const results = [];
+function check(area, name, condition, detail = "") {
+  results.push({ area, name, ok: Boolean(condition), detail });
+}
+const read = (...parts) => readFileSync(path.join(...parts), "utf8");
+
+/** Removes -- comments (outside quotes is good enough for these files: no '--' inside literals). */
+function stripComments(sql) {
+  return sql
+    .split(/\r?\n/)
+    .map((line) => line.replace(/--.*$/, ""))
+    .join("\n");
+}
+const squash = (s) => s.replace(/\s+/g, " ").trim();
+/** Replaces string literals with '' so keywords inside messages or privilege lists are ignored. */
+const noStrings = (s) => s.replace(/'(?:[^']|'')*'/g, "''");
+/** Destructive DDL (ON COMMIT DROP of the temp baseline table is not destructive). */
+const DESTRUCTIVE = /\bDROP\s+(TABLE|INDEX|TYPE|COLUMN|CONSTRAINT|SCHEMA|VIEW|FUNCTION|POLICY|TRIGGER|OWNED|ROLE|DEFAULT)\b|\bTRUNCATE\b|\bDELETE\s+FROM\b|\bUPDATE\s+(public\.)?"?\w+"?\s+SET\b|\bRENAME\b/i;
+/** IF [NOT] EXISTS in DDL (PL/pgSQL "IF EXISTS (SELECT ...)" checks are fine). */
+const DDL_IF_EXISTS = /\b(CREATE|ALTER|DROP)\s[^;]*\bIF (NOT )?EXISTS\b/i;
+/** Splits top-level SQL statements (DO $...$ bodies kept intact). */
+function statements(sql) {
+  const out = [];
+  let current = "";
+  let dollar = null;
+  for (const line of stripComments(sql).split("\n")) {
+    current += `${line}\n`;
+    const tags = line.match(/\$[a-z_]*\$/g) ?? [];
+    for (const tag of tags) dollar = dollar === tag ? null : dollar ?? tag;
+    if (!dollar && /;\s*$/.test(line)) {
+      if (squash(current)) out.push(squash(current));
+      current = "";
+    }
+  }
+  if (squash(current)) out.push(squash(current));
+  return out;
+}
+
+const files = {
+  f001: read(SQL_DIR, "001_assignment_status_cancelled.sql"),
+  f002: read(SQL_DIR, "002_scheduling_schema_and_security.sql"),
+  f003: read(SQL_DIR, "003_verify_scheduling.sql"),
+  rollback: read(SQL_DIR, "rollback", "002_compensate_scheduling_schema.sql"),
+  schema: read(ROOT, "prisma", "schema.prisma"),
+};
+const s001 = statements(files.f001);
+const s002 = statements(files.f002);
+const s003 = statements(files.f003);
+const sRollback = statements(files.rollback);
+const code002 = stripComments(files.f002);
+const code003 = stripComments(files.f003);
+const codeRollback = stripComments(files.rollback);
+
+// ---------------------------------------------------------------------------
+// 1. Offline Prisma diff vs. the reviewed SQL
+// ---------------------------------------------------------------------------
+const temp = mkdtempSync(path.join(tmpdir(), "iosis-sched-"));
+let diff = "";
+try {
+  const base = spawnSync("git", ["show", `${BASE_COMMIT}:prisma/schema.prisma`], { cwd: ROOT, encoding: "utf8" });
+  check("diff", "base schema readable from the Stage 0-1 checkpoint", base.status === 0, base.stderr);
+  const basePath = path.join(temp, "base.prisma");
+  writeFileSync(basePath, base.stdout);
+  const env = { ...process.env, DATABASE_URL: DUMMY_URL, DIRECT_URL: DUMMY_URL, PRISMA_HIDE_UPDATE_MESSAGE: "1" };
+  const r = spawnSync(
+    process.execPath,
+    [
+      path.join(ROOT, "node_modules", "prisma", "build", "index.js"),
+      "migrate", "diff",
+      "--from-schema-datamodel", basePath,
+      "--to-schema-datamodel", path.join(ROOT, "prisma", "schema.prisma"),
+      "--script",
+    ],
+    { cwd: ROOT, env, encoding: "utf8" },
+  );
+  check("diff", "offline prisma migrate diff succeeded", r.status === 0, r.stderr);
+  diff = r.stdout ?? "";
+} finally {
+  rmSync(temp, { recursive: true, force: true });
+}
+const diffStatements = statements(diff);
+const ADD_VALUE = squash(`ALTER TYPE "AssignmentStatus" ADD VALUE 'CANCELLED';`);
+// 9 CREATE TYPE + 1 ALTER TYPE + 1 ALTER TABLE + 4 CREATE TABLE + 11 indexes + 17 foreign keys.
+check("diff", "diff has the expected 43 statements", diffStatements.length === 43, String(diffStatements.length));
+check("diff", "diff contains no destructive statement", diffStatements.every((s) => !DESTRUCTIVE.test(noStrings(s))));
+check("diff", "diff adds CANCELLED (owned by 001)", diffStatements.includes(ADD_VALUE));
+check("diff", "001 adds CANCELLED after DONE", s001.some((s) => s === squash(`ALTER TYPE public."AssignmentStatus" ADD VALUE 'CANCELLED' AFTER 'DONE';`)));
+const missingFrom002 = diffStatements.filter((s) => s !== ADD_VALUE && !s002.includes(s));
+check("diff", "every other diff statement appears verbatim in 002", missingFrom002.length === 0, missingFrom002.slice(0, 3).join(" | "));
+const prismaShaped = s002.filter((s) =>
+  /^(CREATE TYPE|CREATE TABLE "|CREATE (UNIQUE )?INDEX "[^"]+(_idx|_key)" ON "|ALTER TABLE "[^"]+" ADD CONSTRAINT "[^"]+_fkey"|ALTER TABLE "Assignment" ADD COLUMN)/.test(s),
+);
+const extra = prismaShaped.filter((s) => !diffStatements.includes(s));
+check("diff", "002 has no Prisma-managed statement beyond the diff", extra.length === 0, extra.join(" | "));
+check("diff", "002 does not repeat the ALTER TYPE of 001", !s002.some((s) => /ALTER TYPE/i.test(s)));
+
+// ---------------------------------------------------------------------------
+// 2. Inventory consistency
+// ---------------------------------------------------------------------------
+const { $Enums } = await import("@prisma/client");
+const stage1 = await import("../src/lib/scheduling/types.ts");
+const stage1Map = {
+  AssignmentResponse: stage1.RESPONSE_STATUSES,
+  ResponseSource: stage1.RESPONSE_SOURCES,
+  DeclineReason: stage1.DECLINE_REASONS,
+  ShiftKind: stage1.SHIFT_KINDS,
+  ShiftStatus: stage1.SHIFT_STATUSES,
+  Complexity: stage1.COMPLEXITY_LEVELS,
+  TimingMode: stage1.TIMING_MODES,
+  SchedulingWarning: stage1.SCHEDULING_WARNINGS,
+  UnavailabilityReason: stage1.UNAVAILABILITY_REASONS,
+};
+const eq = (a, b) => JSON.stringify([...a]) === JSON.stringify([...b]);
+for (const [name, labels] of Object.entries(inv.NEW_ENUMS)) {
+  const created = s002.find((s) => s.startsWith(`CREATE TYPE "${name}" AS ENUM`));
+  const sqlLabels = created ? [...created.matchAll(/'([A-Z_]+)'/g)].map((m) => m[1]) : [];
+  check("enum", `${name}: inventory = 002`, eq(labels, sqlLabels), sqlLabels.join(","));
+  check("enum", `${name}: inventory = generated Prisma enum`, eq(labels, Object.values($Enums[name] ?? {})));
+  check("enum", `${name}: inventory = Stage 1 literals`, eq(labels, stage1Map[name]));
+}
+check("enum", "AssignmentStatus: generated Prisma enum has CANCELLED", eq(Object.values($Enums.AssignmentStatus), inv.ASSIGNMENT_STATUS_AFTER));
+check("enum", "AssignmentStatus: Stage 1 progress literals match", eq(stage1.SCHEDULING_PROGRESS_STATUSES, inv.ASSIGNMENT_STATUS_AFTER));
+const legacyTypes = await import("../src/lib/operations-types.ts");
+check("enum", "legacy assignmentStatuses still TODO/IN_PROGRESS/DONE (CANCELLED not exposed)", eq(legacyTypes.assignmentStatuses, inv.ASSIGNMENT_STATUS_BEFORE));
+
+// Columns: CREATE TABLE blocks and ADD COLUMN list vs inventory.
+for (const [table, cols] of Object.entries(inv.NEW_COLUMNS)) {
+  const create = s002.find((s) => s.startsWith(`CREATE TABLE "${table}" (`)) ?? "";
+  const names = [...create.matchAll(/(?:\( |, )"(\w+)" /g)].map((m) => m[1]);
+  check("column", `${table}: columns = inventory`, eq(names.sort(), cols.map((c) => c.name).sort()), names.join(","));
+  for (const c of cols) {
+    const def = new RegExp(`"${c.name}" [A-Z"(0-9)a-zA-Z]+${c.nullable ? "(,| DEFAULT)" : " NOT NULL"}`).test(create);
+    check("column", `${table}.${c.name} nullability`, def);
+  }
+}
+const addColumns = s002.find((s) => s.startsWith('ALTER TABLE "Assignment" ADD COLUMN')) ?? "";
+const added = [...addColumns.matchAll(/ADD COLUMN "(\w+)"/g)].map((m) => m[1]);
+check("column", "Assignment: 25 added columns = inventory", eq(added.sort(), inv.ASSIGNMENT_NEW_COLUMNS.map((c) => c.name).sort()), added.length);
+check("column", "Assignment: every added NOT NULL column has a constant default (no rewrite, no backfill)",
+  [...addColumns.matchAll(/ADD COLUMN "\w+" [^,;]+/g)].every((m) => !/NOT NULL/.test(m[0]) || /DEFAULT ('[A-Z_]+'|\d+|false|true)/.test(m[0])));
+
+// 003 column list vs inventory.
+const verifyCols = new Map(
+  [...code003.matchAll(/\('(\w+)','(\w+)','(\w+)',(true|false),'((?:[^']|'')*)'\)/g)].map((m) => [
+    `${m[1]}.${m[2]}`,
+    { udt: m[3], nullable: m[4] === "true", dflt: m[5].replace(/''/g, "'") },
+  ]),
+);
+const specs = [
+  ...Object.entries(inv.NEW_COLUMNS).flatMap(([t, list]) => list.map((c) => [t, c])),
+  ...inv.ASSIGNMENT_NEW_COLUMNS.map((c) => ["Assignment", c]),
+];
+const verifyMismatch = specs.filter(([t, c]) => {
+  const v = verifyCols.get(`${t}.${c.name}`);
+  return !v || v.udt !== c.udt || v.nullable !== c.nullable || v.dflt !== (c.default ?? "");
+});
+check("column", "003 column expectations = inventory", verifyMismatch.length === 0, verifyMismatch.map(([t, c]) => `${t}.${c.name}`).join(","));
+
+// Constraints and indexes.
+const checkNames = Object.values(inv.CHECK_CONSTRAINTS).flat();
+const checksIn002 = [...code002.matchAll(/ADD CONSTRAINT "(\w+)" CHECK/g)].map((m) => m[1]);
+check("check", "002 CHECK constraints = inventory", eq(checksIn002.sort(), [...checkNames].sort()), checksIn002.length);
+for (const name of checkNames) {
+  check("check", `${name} in 002 postconditions and 003`, code002.includes(`.${name}'`) && code003.includes(`'${name}'`));
+}
+const assignmentChecks = inv.CHECK_CONSTRAINTS.Assignment;
+check("check", "rollback drops every Assignment CHECK", assignmentChecks.every((n) => codeRollback.includes(`DROP CONSTRAINT "${n}"`)));
+for (const [table, name] of inv.FOREIGN_KEYS) {
+  check("fk", `${name}: RESTRICT/RESTRICT in 002, listed in postconditions and 003`,
+    new RegExp(`ADD CONSTRAINT "${name}" FOREIGN KEY .* ON DELETE RESTRICT ON UPDATE RESTRICT;`).test(code002)
+      && code002.includes(`'${table}.${name}'`) && code003.includes(`'${name}'`));
+}
+check("fk", "rollback drops every Assignment FK", inv.FOREIGN_KEYS.filter(([t]) => t === "Assignment").every(([, n]) => codeRollback.includes(`DROP CONSTRAINT "${n}"`)));
+check("fk", "002 adds no ON UPDATE CASCADE / SET NULL", !/ON UPDATE (CASCADE|SET NULL)|ON DELETE (CASCADE|SET NULL)/.test(code002));
+for (const spec of inv.INDEXES) {
+  const created = s002.find((s) => new RegExp(`^CREATE ${spec.kind === "index" ? "" : "UNIQUE "}INDEX "${spec.name}" ON (public\\.)?"${spec.table}"`).test(s));
+  const partialOk = spec.kind === "partial-unique" ? / WHERE /.test(created ?? "") && spec.predicateIncludes.every((x) => created.includes(x)) : !/ WHERE /.test(created ?? "");
+  check("index", `${spec.name} (${spec.kind}) in 002 and 003`, created && partialOk && code003.includes(`'${spec.name}'`));
+  if (spec.table === "Assignment") check("index", `${spec.name} dropped by rollback`, codeRollback.includes(`DROP INDEX public."${spec.name}"`));
+}
+const indexNames = s002.filter((s) => /^CREATE (UNIQUE )?INDEX/.test(s)).map((s) => /INDEX "(\w+)"/.exec(s)[1]);
+check("index", "002 creates no unlisted index", eq(indexNames.sort(), inv.INDEXES.map((i) => i.name).sort()));
+check("index", "Shift has only the startsAt index (M3)", inv.INDEXES.filter((i) => i.table === "Shift").length === 1 && !/"Shift_status_startsAt_idx"/.test(code002));
+
+// Limits shared with the Stage 1 code.
+const et = await import("../src/lib/scheduling/effective-time.ts");
+const lc = await import("../src/lib/assignments/lifecycle.ts");
+check("limits", "travel limit = Stage 1 TECHNICAL_MAX_TRAVEL_MINUTES", et.TECHNICAL_MAX_TRAVEL_MINUTES === inv.TECHNICAL_MAX_TRAVEL_MINUTES && code002.includes(`BETWEEN 0 AND ${inv.TECHNICAL_MAX_TRAVEL_MINUTES}`));
+check("limits", "offset limit = Stage 1 TECHNICAL_MAX_OFFSET_MINUTES", et.TECHNICAL_MAX_OFFSET_MINUTES === inv.TECHNICAL_MAX_OFFSET_MINUTES && code002.includes(`BETWEEN -${inv.TECHNICAL_MAX_OFFSET_MINUTES} AND ${inv.TECHNICAL_MAX_OFFSET_MINUTES}`));
+check("limits", "reason length = Stage 1 REASON_MAX_LENGTH", lc.REASON_MAX_LENGTH === inv.MAX_REASON_LENGTH && (code002.match(/<= 500\b/g) ?? []).length === 4);
+check("limits", "supported range literals use +05 (Asia/Tashkent)",
+  code002.includes(`TIMESTAMPTZ '${inv.SUPPORTED_RANGE.start}'`) && code002.includes(`TIMESTAMPTZ '${inv.SUPPORTED_RANGE.end}'`)
+    && !/TIMESTAMPTZ '\d{4}-\d{2}-\d{2} [\d:]+'(?!\+)/.test(code002.replace(/\+05'/g, "+05")));
+check("limits", "effective interval bounded with travel on both sides",
+  /"plannedStartAt" - TIMESTAMPTZ '2000-01-01 00:00:00\+05'\) >= \("travelBeforeMinutes" \* INTERVAL '1 minute'\)/.test(code002)
+    && /TIMESTAMPTZ '2100-01-01 00:00:00\+05' - "plannedEndAt"\) >= \("travelAfterMinutes" \* INTERVAL '1 minute'\)/.test(code002));
+
+// ---------------------------------------------------------------------------
+// 3. Static safety rules
+// ---------------------------------------------------------------------------
+for (const [label, code, stmts] of [["001", stripComments(files.f001), s001], ["002", code002, s002]]) {
+  check("safety", `${label}: exactly one BEGIN and one final COMMIT`, stmts.filter((s) => s === "BEGIN;").length === 1 && stmts.at(-1) === "COMMIT;" && stmts.filter((s) => s === "COMMIT;").length === 1);
+  check("safety", `${label}: lock_timeout and statement_timeout set`, /SET LOCAL lock_timeout/.test(code) && /SET LOCAL statement_timeout/.test(code));
+  const bare = noStrings(code);
+  check("safety", `${label}: no DROP / TRUNCATE / DELETE / UPDATE / RENAME`, !DESTRUCTIVE.test(bare));
+  check("safety", `${label}: no IF [NOT] EXISTS in DDL, no CONCURRENTLY, no CASCADE`, !DDL_IF_EXISTS.test(bare) && !/\bCONCURRENTLY\b|\bCASCADE\b/i.test(bare));
+  check("safety", `${label}: no GRANT, no default privileges, no policies, no FORCE / DISABLE RLS`, !/\bGRANT\b|DEFAULT PRIVILEGES|CREATE POLICY|FORCE ROW LEVEL SECURITY|DISABLE ROW LEVEL SECURITY/i.test(bare));
+  check("safety", `${label}: precondition block runs as postgres check`, /current_user <> 'postgres'/.test(code));
+}
+for (const table of inv.NEW_TABLES) {
+  check("security", `002 enables RLS on ${table}`, s002.includes(`ALTER TABLE public."${table}" ENABLE ROW LEVEL SECURITY;`));
+  check("security", `002 revokes everything on ${table} from anon, authenticated, service_role, PUBLIC`,
+    s002.includes(`REVOKE ALL ON TABLE public."${table}" FROM anon, authenticated, service_role, PUBLIC;`));
+}
+const revokes = s002.filter((s) => s.startsWith("REVOKE"));
+check("security", "002 revokes only on the new tables (existing tables untouched)", revokes.length === 4 && revokes.every((s) => inv.NEW_TABLES.some((t) => s.includes(`public."${t}"`))));
+check("security", "002 changes RLS only on the new tables", s002.filter((s) => /ROW LEVEL SECURITY/.test(s)).every((s) => inv.NEW_TABLES.some((t) => s.includes(`public."${t}"`))));
+const idx = (pred) => s002.findIndex(pred);
+const lastCreateTable = s002.map((s, i) => (s.startsWith("CREATE TABLE") ? i : -1)).filter((i) => i >= 0).at(-1);
+check("security", "RLS and revokes come right after the tables, before indexes and constraints",
+  idx((s) => s.startsWith("REVOKE")) > lastCreateTable && idx((s) => s.startsWith("REVOKE")) < idx((s) => s.startsWith("CREATE INDEX")));
+const postIndex = idx((s) => s.startsWith("DO $post$"));
+check("security", "mandatory postconditions run after every change and before COMMIT",
+  postIndex > idx((s) => s.includes('"Assignment_active_team_lead"') && s.startsWith("CREATE UNIQUE INDEX")) && postIndex === s002.length - 2);
+const post = s002[postIndex] ?? "";
+for (const fragment of ["relrowsecurity", "relforcerowsecurity", "pg_policy", "has_table_privilege", "has_any_column_privilege", "grantee = 0", "'service_role'", "MAINTAIN", "scheduling_002_baseline", "RAISE EXCEPTION"]) {
+  check("security", `postconditions check ${fragment}`, post.includes(fragment));
+}
+
+check("verify", "003 runs READ ONLY and ends with ROLLBACK", s003[0] === "BEGIN TRANSACTION READ ONLY;" && s003.at(-1) === "ROLLBACK;" && !s003.includes("COMMIT;"));
+check("verify", "003 contains no DDL or DML",
+  !/\bCREATE\s+(TABLE|INDEX|TYPE|UNIQUE|TEMP)|\bALTER\s+(TABLE|TYPE|DEFAULT|ROLE)|\bDROP\b|\bINSERT\s+INTO\b|\bUPDATE\s+(public\.)?"?\w+"?\s+SET\b|\bDELETE\s+FROM\b|\bTRUNCATE\b|\b(GRANT|REVOKE)\s+\w+[^;]*\bON\b/i.test(noStrings(code003)));
+check("verify", "003 raises one exception listing all failures", /RAISE EXCEPTION 'scheduling verification failed/.test(code003));
+
+check("rollback", "rollback requires explicit operator confirmation", /current_setting\('iosis\.confirm_compensate_002', true\) IS DISTINCT FROM 'DROP-NEW-SCHEDULING-OBJECTS'/.test(codeRollback));
+check("rollback", "rollback refuses when scheduling data exists", /contains % rows; restore from backup instead/.test(codeRollback) && /Assignment rows contain Stage 2 data/.test(codeRollback));
+check("rollback", "rollback never disables RLS, grants or cascades", !/DISABLE ROW LEVEL SECURITY|\bGRANT\b|\bCASCADE\b/i.test(codeRollback));
+check("rollback", "rollback drops all 4 tables, 25 columns and 9 types",
+  inv.NEW_TABLES.every((t) => codeRollback.includes(`DROP TABLE public."${t}"`))
+    && inv.ASSIGNMENT_NEW_COLUMNS.every((c) => codeRollback.includes(`DROP COLUMN "${c.name}"`))
+    && Object.keys(inv.NEW_ENUMS).every((e) => codeRollback.includes(`DROP TYPE public."${e}"`)));
+check("rollback", "rollback does not touch AssignmentStatus", !/ALTER TYPE|DROP TYPE public\."AssignmentStatus"/.test(codeRollback));
+check("rollback", "rollback is one transaction", sRollback.filter((s) => s === "BEGIN;").length === 1 && sRollback.at(-1) === "COMMIT;");
+
+// ---------------------------------------------------------------------------
+// 4. Scope: deferred features absent
+// ---------------------------------------------------------------------------
+const schemaCode = files.schema.split(/\r?\n/).map((line) => line.replace(/\/\/.*$/, "")).join("\n");
+for (const word of ["model Event ", "eventId", "NOT_PERFORMED", "AttendanceRecord", "AttendanceRevision", "SchedulingOverrideRevocation", "AcceptanceOverrideUse", "withdrawnAt"]) {
+  check("scope", `schema and 002 have no ${word.trim()} (comments excluded)`, !schemaCode.includes(word) && !code002.includes(word));
+}
+check("scope", "no secrets in the SQL files", !/postgres(ql)?:\/\/|supabase\.co|pooler\.supabase|password\s*=/i.test(files.f001 + files.f002 + files.f003 + files.rollback));
+
+const failed = results.filter((r) => !r.ok);
+for (const r of results) console.log(`${r.ok ? "PASS" : "FAIL"}  [${r.area}] ${r.name}${r.ok || !r.detail ? "" : `  (${r.detail})`}`);
+console.log(`\n${results.length - failed.length}/${results.length} scheduling SQL consistency checks passed.`);
+process.exitCode = failed.length ? 1 : 0;

@@ -1,11 +1,16 @@
 # Scheduling Design — Event-Based Assignment (Phase 2) and Workload (Phase 3)
 
 Owner: Member 2 (Employee Assignment & Workload Management).
-Status: **design approved; Stage 0 (this document) and Stage 1 (pure logic) implemented.**
+Status: **design approved; Stage 0 (this document) and Stage 1 (pure logic) implemented; Stage 2
+(schema, reviewed SQL migrations, security, guard, backup, migration and verification) completed and
+accepted on 2026-12-12 — §23, results in §23.12. Stage 3 not started.**
 
-> **NOT APPLIED.** Every Prisma model, enum, SQL constraint and index in this document is a
-> design proposal only. `prisma/schema.prisma` and all databases are unchanged. Applying
-> anything here requires a separate Stage 2 approval and team coordination.
+> **APPLIED ONLY TO THE PERSONAL DEVELOPMENT DATABASE** (`iosis-employee-dev`, ref `kvfultpnrzixxllsxbwl`) on
+> 2026-12-12 (Stage 2C). The shared team database and production have **not** received the migration.
+> `prisma/schema.prisma` contains the approved Stage 2 schema and `prisma/sql/scheduling/` the reviewed
+> migrations (the authoritative SQL; §3 and §4 below are the design they were derived from). This branch's
+> schema must not be deployed against a database that has not received the migration (§23.6), and
+> `prisma db push` must not be run against a database that has (runbook §9).
 
 Related: [ROLES_AND_PERMISSIONS.md](ROLES_AND_PERMISSIONS.md),
 [EMPLOYEE_MANAGEMENT.md](EMPLOYEE_MANAGEMENT.md), [TEAM_INTEGRATION_PHASE1.md](TEAM_INTEGRATION_PHASE1.md).
@@ -340,6 +345,11 @@ SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'Assignment' AND in
 
 `ALTER TYPE "AssignmentStatus" ADD VALUE 'CANCELLED'` must run outside the transaction that first uses it.
 Never use `--accept-data-loss` or `--force-reset`.
+
+**Stage 2B refinement (M10):** instead of separate table / constraint / RLS files, the implemented layout is
+`001` (enum value, own committed transaction) + `002` (schema, constraints, indexes, RLS and revokes in **one**
+atomic transaction with mandatory postconditions) + `003` (read-only verification) — so new tables are never
+committed without their security. The read-only checker is `scripts/verify-db-scheduling.mjs` (§23).
 
 ---
 
@@ -1060,7 +1070,259 @@ model AcceptanceOverrideUse {            // insert-only: which overrides an acce
 - Pending-transport warning for accepted assignments (§9.3) — future UI work.
 - Event module owner, timeline and contract confirmation (D1).
 - N6 team-wide tooling remains open; option A is approved only for the personal dev database; verification that
-  teammates' `db push` never drops the manual constraints.
+  teammates' `db push` never drops the manual constraints (needs a disposable database, §23.9).
+- Stage 2C gate: closed on 2026-12-12 (client tools, verified backup with local restore test, approval); see §23.12.
+- Applying the migration to the shared team database needs its own plan and team agreement (not part of Stage 2).
+- Stage 3 legacy compatibility gate before any scheduled or CANCELLED row can be written (§23.6).
 - Lock order is a reviewed design candidate; it must be proven by the Stage 3 concurrency tests.
 - Complexity definitions and the 14-day window should be validated with managers after first use.
 - Workload is planned time only; communicating that it is not a performance measure is part of the UI work.
+
+## 23. Stage 2 — database and security (completed; applied to the personal dev database only)
+
+### 23.1 Approved decisions M1–M10 and how they are implemented
+
+| # | Decision | Implementation |
+|---|---|---|
+| M1 | Keep `ON DELETE RESTRICT` for unavailability referenced by overrides; historical evidence of a manager decision is preserved. Future *logical withdrawal* (`withdrawnAt`, `withdrawnById`) is deferred. | FK `SchedulingOverride_relatedUnavailabilityId_fkey` RESTRICT/RESTRICT; write test "referenced unavailability cannot be deleted". Future: two nullable columns + CHECK `(withdrawnAt IS NULL) = (withdrawnById IS NULL)`; withdrawn rows stop affecting availability/conflicts but stay visible in history and keep satisfying the FK. No withdrawal field, API or UI exists now. |
+| M2 | Least privilege: RLS on the 4 new tables; revoke everything from `anon`, `authenticated`, `PUBLIC`; revoke unnecessary `service_role` privileges; existing tables and default privileges untouched; no permissive policies; no FORCE RLS without assessment. | Code search: the application never uses `service_role`, a Supabase client or `SUPABASE_*` keys — only Prisma as `postgres`. So 002 runs `REVOKE ALL … FROM anon, authenticated, service_role, PUBLIC` (removes the inherited `Dxtm` = TRUNCATE, REFERENCES, TRIGGER, MAINTAIN). Postconditions check *effective* privileges (`has_table_privilege`, `has_any_column_privilege`, incl. inherited and PUBLIC) for every privilege including MAINTAIN on PG17. FORCE RLS not enabled: `postgres` owns the tables and has BYPASSRLS, so FORCE would not restrict it and the existing tables do not use it; RLS does not restrict roles with BYPASSRLS (`postgres`, `service_role`) — privileges do. |
+| M3 | Only `Shift(startsAt)`. | `Shift_startsAt_idx`; no `(status, startsAt)`. |
+| M4 | Business instants `timestamptz(3)`; technical `createdAt`/`updatedAt` stay `timestamp(3)` like the existing tables; Asia/Tashkent business zone; `dueAt` unchanged. | See §23.8. |
+| M5 | Extra constraints: supported date range, response actor, non-blank shift title, 500-character reason/comment limits, lifecycle combinations, legacy compatibility, transport, staffing, cancellation. | §23.5. The 500 limit applies to `declineComment`, `Assignment.cancelReason`, `Shift.cancelReason` and `SchedulingOverride.reason` (= Stage 1 `REASON_MAX_LENGTH`). No other length limits were approved, so none were invented. |
+| M6 | Versioned reviewed SQL; future execution with `prisma db execute` behind the target guard; personal dev DB only; separate approval. | `scripts/db-scheduling-run.mjs` (guard, allowlist, SHA-256, rebuilt environment, redaction). Executed in Stage 2C (§23.12). |
+| M7 | Free Plan, no scheduled backups → manual logical backup before Stage 2C. | `scripts/db-scheduling-backup.mjs` + runbook §4. Backup created and verified before Stage 2C; restore tested on an isolated local PostgreSQL 17.12 (§23.12). |
+| M8 | `ON UPDATE RESTRICT` on the new relationships; existing FKs unchanged. | All 17 new FKs RESTRICT/RESTRICT (required for the composite FKs: CASCADE would rewrite the referencing row's `assigneeId`). Existing `Assignment_assigneeId_fkey` / `_createdById_fkey` keep `ON UPDATE CASCADE`; 002 verifies that every existing constraint definition is unchanged. |
+| M9 | Team warning; no `db push` on a database with these objects until verified. | `docs/operations/SCHEDULING_DB_PUSH_WARNING.md` (draft, not sent); runbook §9; header of `schema.prisma`. |
+| M10 | Enum addition in its own committed transaction; everything else in one atomic transaction whose postconditions abort it. | `001` / `002`; RLS and revokes run immediately after `CREATE TABLE`, postconditions last, then `COMMIT`. |
+
+### 23.2 Files
+
+| File | Role | Executed (2B offline; 2C/2D see §23.12) |
+|---|---|---|
+| `prisma/schema.prisma` | approved Stage 2 schema (Prisma-managed part) | validate/format/generate; client generated in 2D |
+| `prisma/sql/scheduling/001_…`, `002_…`, `003_…`, `rollback/002_…`, `README.md` | reviewed migrations | 001–003 applied in 2C (personal DB); rollback rehearsed locally only |
+| `scripts/lib/scheduling-db-inventory.mjs` | single list of expected objects | used offline |
+| `scripts/lib/db-target-guard.mjs` | fail-closed target guard | tested offline |
+| `scripts/db-scheduling-run.mjs` | guarded runner for the SQL files | dry run / refusals only, synthetic env |
+| `scripts/db-scheduling-backup.mjs` | guarded `pg_dump` + archive verification | helpers tested offline |
+| `scripts/verify-db-target-guard.mjs` | offline guard tests | yes |
+| `scripts/verify-scheduling-sql.mjs` | offline diff/inventory/static-safety checks | yes |
+| `scripts/verify-assignment-summary.mjs` | offline regression of the legacy summary | yes |
+| `scripts/verify-db-scheduling.mjs` | read-only database verification (+ `--baseline`) | 2C/2D: 190/190 |
+| `scripts/verify-db-scheduling-integrity.mjs` | controlled, rolled-back write tests (`--allow-writes`) | 2D: 86/86 |
+| `scripts/verify-db-security.mjs` | Data API role denial, RLS and ACL checks, extended to all 9 tables in 2D | 2D: 102/102 |
+| `scripts/local-pg-test.mjs`, `scripts/lib/local-test-target.mjs` | restore test and migration rehearsal on an isolated local PostgreSQL 17 (127.0.0.1:54329 only) | before 2C |
+| `src/lib/assignments/service.ts` | approved compatibility guard in `getAssignmentSummary` | — |
+| `docs/operations/SCHEDULING_DATABASE_RUNBOOK.md`, `SCHEDULING_DB_PUSH_WARNING.md` | operations, team draft | — |
+
+### 23.3 Final schema inventory
+
+- **Enums:** `AssignmentStatus` + `CANCELLED`; new `AssignmentResponse`, `ResponseSource`, `DeclineReason`,
+  `ShiftKind`, `ShiftStatus`, `Complexity`, `TimingMode`, `SchedulingWarning`, `UnavailabilityReason`
+  (labels identical to the Stage 1 literals in `src/lib/scheduling/types.ts`; checked offline against the
+  generated Prisma enums).
+- **New tables:** `Shift` (22 columns), `ShiftRequirement` (4), `SchedulingOverride` (9, append-only),
+  `EmployeeUnavailability` (9). Field list with types, nullability and defaults:
+  `scripts/lib/scheduling-db-inventory.mjs` (also asserted by `003` and `verify-db-scheduling.mjs`).
+- **Assignment:** 25 additive columns, all nullable or with a constant default (§3), plus
+  `UNIQUE (id, assigneeId)` as the composite-FK target. No column is removed or changed.
+- **User:** eight Prisma back-relation fields only; **no physical change** to the `User` table.
+- **Not included (deferred):** `Event`/`eventId`, attendance models, `NOT_PERFORMED`,
+  `SchedulingOverrideRevocation`, `AcceptanceOverrideUse`, unavailability withdrawal fields, performance
+  indicators, notifications.
+
+### 23.4 Prisma-managed versus manually managed objects
+
+| Object | Managed by | Note |
+|---|---|---|
+| Enums, tables, columns, PKs, FKs (incl. RESTRICT actions), ordinary and plain unique indexes | `schema.prisma` **and** 002 (verbatim offline diff) | `verify:scheduling-sql` proves 002 = diff |
+| 26 CHECK constraints | **SQL only** (002) | Prisma does not model CHECKs |
+| `Assignment_active_shift_assignee`, `Assignment_active_team_lead` (partial unique) | **SQL only** | Prisma 6.19 cannot model partial indexes; a `db push` may try to drop them |
+| RLS on the 4 new tables, privilege revocations | **SQL only** | invisible to Prisma |
+| Session settings (`lock_timeout`, …) | per migration | not persistent |
+
+### 23.5 Constraint and index matrix
+
+Expected PostgreSQL behaviour on violation: the INSERT/UPDATE is rejected — SQLSTATE `23514` (CHECK), `23505`
+(unique / partial unique), `23503` (foreign key). Existing rows: every existing assignment satisfies every
+constraint with the column defaults (legacy, `NOT_REQUIRED`, no times, travel 0), so adding the constraints
+cannot fail on them; 002 also asserts it (postcondition 3.7) and validates every constraint (`convalidated`).
+**NULL handling:** a CHECK passes on NULL, so each rule is written with `IS [NOT] NULL`, `IS [NOT] DISTINCT
+FROM`, equality of `IS NULL` tests or `x IS NOT NULL AND x ~ '[^[:space:]]'`; numeric/boolean columns used in
+the rules are NOT NULL. Prisma represents none of the CHECKs or partial indexes. Exact SQL: `002`.
+
+| Name | Protects | ✔ valid / ✘ invalid example | Stage 3 service also needed |
+|---|---|---|---|
+| `Assignment_schedule_kind_chk` | legacy ⇔ no planned times; scheduled ⇔ both | ✔ legacy all NULL · ✘ shift without `plannedEndAt` | planned = shift ± offsets |
+| `Assignment_planned_interval_chk` | end > start; **effective** interval (travel included) inside 2000-01-01 … 2100-01-01 (+05) | ✔ start 00:30 + 30 min travel on 2000-01-01 · ✘ start 00:10 + 30 min travel | — |
+| `Assignment_legacy_fields_chk` | legacy rows carry no scheduling data (INHERIT, offsets 0, travel 0, no links, no duty, not lead, no late flags, no replacement) | ✔ legacy defaults · ✘ legacy with travel or Team Lead | — |
+| `Assignment_timing_chk` | offsets only in OFFSET mode; ±43 200 min technical limit | ✔ OFFSET −60 · ✘ INHERIT with offset | relative offsets vs shift |
+| `Assignment_travel_chk` | 0 … 43 200 minutes per side (> 1 440 is only a warning) | ✔ 1 441 · ✘ −1 | — |
+| `Assignment_lifecycle_chk` | §5 combinations | ✔ PENDING+TODO, ACCEPTED+DONE · ✘ PENDING+IN_PROGRESS, legacy+ACCEPTED | transitions (§6) |
+| `Assignment_response_meta_chk` | response time/source/actor all set exactly for ACCEPTED/DECLINED | ✘ ACCEPTED without `respondedAt` | responder is a manager for on-behalf |
+| `Assignment_response_actor_chk` | EMPLOYEE response by the assignee; on-behalf not by the assignee | ✘ EMPLOYEE by another user | — |
+| `Assignment_decline_chk` | reason code exactly when DECLINED; comment only with a code; non-blank comment for OTHER; ≤ 500 | ✔ ILLNESS, no comment · ✘ OTHER with NULL or blank comment | — |
+| `Assignment_flags_chk` | late withdrawal only on DECLINED; late acceptance only on ACCEPTED (or a cancelled row) | ✘ lateWithdrawal on ACCEPTED | late timing rules |
+| `Assignment_cancellation_chk` | `cancelledAt`/`cancelledById`/`cancelReason` exactly when CANCELLED; non-blank ≤ 500 | ✘ CANCELLED with NULL reason, reason on a TODO row | DONE never cancelled; terminal |
+| `Assignment_cover_links_chk` | no self-link; link only on a side with travel (R2) | ✘ link to itself; link with 0 travel | source not TRANSPORT, target TRANSPORT, eligible, overlapping |
+| `Assignment_replaces_chk` | no self-replacement | ✘ `replacesAssignmentId = id` | longer cycles, same shift, old row closed |
+| `Assignment_version_chk`, `Shift_version_chk` | counters ≥ 0 | | optimistic concurrency |
+| `Shift_interval_chk` | end > start; inside the supported range | ✘ end = start | > 24 h acknowledgement (warning) |
+| `Shift_title_chk` | non-blank title | ✘ `'  '` | — |
+| `Shift_headcount_chk` | headcount NULL or > 0 | ✘ 0 | headcount ≥ Σ requirement quantities |
+| `Shift_cancellation_chk` | cancellation metadata exactly when CANCELLED | ✘ CANCELLED without reason | open assignments cancelled in the same transaction |
+| `Shift_long_duration_ack_chk` | acknowledgement all five fields or none, non-blank reason, valid interval | ✘ reason without interval | ack matches current interval |
+| `ShiftRequirement_quantity_chk` / `_code_chk` | quantity > 0; code format `^[A-Z][A-Z_]{0,63}$` | ✘ 0; `sound` | code in the specialization catalogue |
+| `SchedulingOverride_text_chk` | non-blank reason ≤ 500; non-blank facts | ✘ blank reason | facts computed by the pure core |
+| `SchedulingOverride_related_chk` | related assignment exactly for OVERLAP / TRAVEL_DUPLICATES_TRANSPORT; unavailability exactly for UNAVAILABLE; never TRAVEL_COVER_INVALID; related ≠ subject | ✘ OVERLAP without related row | validity (stale facts) |
+| `EmployeeUnavailability_interval_chk` / `_note_chk` | end > start inside the range; note NULL or non-blank | ✘ blank note | overlap with accepted work → warning |
+| `Assignment_active_shift_assignee` (partial unique) | one active row per employee and shift; **DONE+ACCEPTED included**, DECLINED and CANCELLED excluded (history) | ✔ new invitation after DECLINED · ✘ second PENDING | `P2002` → 409 |
+| `Assignment_active_team_lead` (partial unique) | at most one active lead per shift (completed lead keeps the slot) | ✘ two PENDING/ACCEPTED leads | lead change clears old first |
+| Composite FK `travel*CoveredById, assigneeId` | cover target belongs to the same employee; target `(id, assigneeId)` cannot change while referenced (RESTRICT) | ✘ link to another employee's transport | `assigneeId` immutable |
+| Composite FK `shiftId, dutySpecialization` | duty is a requirement of the same shift | ✘ duty not required on the shift | one duty per assignment |
+
+Staffing note: one assignment fills at most one duty, so a multi-skilled employee is never counted for two
+positions; total headcount versus the sum of requirements is a Stage 3 rule.
+
+### 23.6 Legacy compatibility and the mandatory Stage 3 gate
+
+- Existing rows stay readable and writable: the existing services write only existing columns; defaults make
+  every row a valid legacy assignment; no backfill is needed or performed.
+- `CANCELLED` exists in the Prisma enum but **not** in the legacy `assignmentStatuses` (TODO, IN_PROGRESS,
+  DONE), so the existing API, validation and UI cannot select or move to it. The only production change in
+  Stage 2B is the approved guard in `getAssignmentSummary`: CANCELLED rows are excluded from the legacy
+  summary counts and total (cancellation history stays in the database; future reporting may show it
+  separately). Covered by `npm run verify:assignment-summary` (13 checks).
+- **Deployment rule:** a Prisma Client generated from this schema selects the new `Assignment` columns; it
+  must not run against a database without migration 002 (assignment pages would fail).
+
+**Mandatory Stage 3 compatibility gate — must be implemented and tested before any service can create a
+scheduled or CANCELLED assignment:**
+
+1. Legacy mutation endpoints (`PATCH /api/assignments/[id]`, legacy create) explicitly reject scheduled
+   assignments (`shiftId` not NULL) and CANCELLED assignments, with a structured 409/422.
+2. Legacy transition logic never reopens or modifies cancelled or scheduled assignments
+   (`WORKER_TRANSITIONS` and the manager reopen path assume the three legacy values).
+3. Existing manager and worker list views handle or exclude scheduled and cancelled rows safely (their label
+   maps have no entry for CANCELLED).
+4. Legacy summary semantics stay distinguishable from future scheduling and history reporting.
+5. Existing permissions and ownership checks remain enforced on every path.
+
+### 23.7 Security notes
+
+- New tables: RLS on, no policies, owner `postgres`, no privilege for `anon`, `authenticated`,
+  `service_role` or `PUBLIC` (table and column level), verified inside the migration transaction.
+- Authorization stays server-side (centralized RBAC, `src/lib/auth/permissions.ts`); sensitive columns
+  (`Shift.notes`, override `reason`, unavailability `reason`/`note`, `EmployeeProfile.phone` / `managerNotes`,
+  `User.telegramId`) are reachable only through the server.
+- **Pre-existing, reported separately (not changed, needs team approval):** `service_role` holds TRUNCATE,
+  REFERENCES, TRIGGER and MAINTAIN on the five existing tables (from the `postgres` default ACL in `public`);
+  the `supabase_admin` default ACL in `public` grants `anon`/`authenticated` everything on objects it creates
+  (irrelevant while migrations run as `postgres`, which every file checks).
+
+### 23.8 Timestamps (M4)
+
+New business instants (`startsAt`, `endsAt`, `plannedStartAt`, `plannedEndAt`, `respondedAt`, `cancelledAt`,
+acknowledgement times) are `timestamptz(3)`: absolute instants, independent of the session time zone.
+Technical `createdAt`/`updatedAt` are `timestamp(3) without time zone`, like all existing tables: Prisma writes
+`DateTime` values as UTC; the database default `CURRENT_TIMESTAMP` is converted using the **session
+TimeZone**, which is UTC on the server (verified in Stage 2A; checked again by `003` and the read-only
+verifier). Migrations set `TimeZone = 'UTC'` locally; the range CHECKs use literals with an explicit `+05`
+offset and do not depend on it. Business-time interpretation (Asia/Tashkent) stays in the pure core
+(§11). Existing columns and `dueAt` are not converted.
+
+### 23.9 Verification matrix
+
+| Check | Command | Final status (2026-12-12) |
+|---|---|---|
+| Schema validity / formatting | `npx prisma validate`, `npx prisma format --check` | executed in 2B (dummy URLs) |
+| Client generation | `npx prisma generate` | executed (2B offline; 2D) |
+| SQL = offline diff, inventory, static safety, scope | `npm run verify:scheduling-sql` | 218/218 |
+| Target guard (Supabase + local), runner refusals, backup helpers | `npm run verify:db-target-guard` | 73/73 (synthetic URLs) |
+| Legacy summary regression | `npm run verify:assignment-summary` | 13/13 |
+| Workload core + existing offline suites | `verify:workload`, `verify:permissions`, `verify:assignments`, `verify:employees`, `verify:dev-auth` | 402 + 215 + 68 + 172 + 41, all passed |
+| Local HTTP regression (dev database, `dev:local`) | `verify:dev-auth`, `verify:employees`, `verify:assignments` with `--url` | 60 + 245 + 218, all passed |
+| tsc, lint, build | `tsc --noEmit`, `npm run lint`, `npm run build` | passed |
+| Pre-migration baseline (read-only) | `verify-db-scheduling.mjs --baseline` | 10/10 (2C) |
+| Post-migration schema/security (read-only) | `003_verify_scheduling.sql`, `verify-db-scheduling.mjs` | SUCCESS; 190/190 (2C and 2D) |
+| Constraint write tests incl. NULL traps, staffing, transport, M1, M8 | `verify-db-scheduling-integrity.mjs --allow-writes` | 86/86, all rolled back (2D) |
+| `db:verify-security` extension to the 4 new tables | `scripts/verify-db-security.mjs` | 102/102 (2D) |
+| `db push` preservation | read-only datasource diff (personal DB); execution test on a disposable local DB | diff empty (2D); local push test kept all manual objects |
+| Restore test and migration rehearsal | `scripts/local-pg-test.mjs` (isolated local PostgreSQL 17.12) | restore 70/70; 001–003, repeat-run refusals, rollback, lock timeout passed |
+| HTTP integration of scheduling endpoints, concurrency | Stage 3 | deferred |
+
+### 23.10 Stage 3 transactional dependencies (additions to §15)
+
+- **Immutability after insert:** `assigneeId`, `shiftId`, `replacesAssignmentId`; cover-link changes go through
+  a dedicated operation. With Prisma, clear a cover link by setting the scalar
+  (`travelBeforeCoveredById: null`), never via relation `disconnect` (the composite relation shares
+  `assigneeId`).
+- **Shift creation/cancellation:** lock `Shift`; cancellation cancels open assignments (reason, actor, time)
+  in the same transaction; requirements and headcount validated together.
+- **Assignment creation / multi-create:** lock shift, then assignee `User` rows `FOR NO KEY UPDATE` in id
+  order; re-read `isActive` and role inside the transaction (R4); duplicate/lead races end in `P2002` → 409.
+- **Accept / decline / on-behalf:** shift `FOR SHARE`, assignee `NO KEY UPDATE`, row `FOR UPDATE`; re-check
+  activity, override validity (facts recomputed under the lock), timing (late flags).
+- **Reassignment:** old row closed and new row inserted in one transaction; reject cycles by walking
+  `replacesAssignmentId` (bounded), require the same shift.
+- **Deactivation:** blocker re-check inside the transaction under `User FOR UPDATE` (§10).
+- **Transport coverage:** on link write and on every shift-kind change of either side: source not TRANSPORT,
+  target TRANSPORT, same employee, eligible, overlapping; cancellation/decline of the target only makes the
+  link inactive (counted again, `TRAVEL_COVER_INVALID`).
+- **Override validity, staffing coverage, unavailability changes:** recomputed under the employee scheduling
+  lock; overrides append-only.
+- The lock order of §15 remains a **candidate, not proven deadlock-free**.
+
+Concurrency test inventory (Stage 3, dev database only): concurrent assignment creation; duplicate staffing
+attempts (two managers, same worker); concurrent Team Lead assignment; deactivation vs creation; deactivation
+vs acceptance; shift reschedule vs acceptance; shift cancellation vs acceptance; concurrent cover-link changes;
+shift-kind change vs existing cover links; unavailability creation vs acceptance; override creation vs
+changing conflict facts; reassignment vs status updates; old `PATCH` vs new respond endpoint (plus the §15
+list). Each must end without deadlock or `P2024`, with one winner and a structured 409 for the loser.
+
+### 23.11 Deferred (unchanged scope)
+
+Phase 4 attendance and actual hours (§20), unavailability logical withdrawal (M1), override revocation
+(§21.1), Event integration (§17), performance indicators, Telegram notifications.
+
+### 23.12 Stage 2C/2D results and limitations
+
+**Backup and restore (before 2C).** Custom-format `pg_dump` of schema `public`: 38,453 bytes, SHA-256
+`b0b3f996930d9b8b1462bd92f6dbe84e1fa4d4f75ab8426d97370d941d78a2c3`, stored outside the repository. Restored into
+an isolated local PostgreSQL 17.12 (127.0.0.1:54329, never Supabase): 70/70 checks — rows, enums, 5 primary
+keys, 5 foreign keys, 14 indexes, RLS, ACLs, default privileges, empty Prisma diff against the pre-Stage-2
+schema, and a byte-identical data round trip.
+
+**Local migration rehearsal.** 001–003 as non-superuser `postgres`: SUCCESS; 190/190; 86/86 write tests;
+001/002 repeat runs refused; compensation restored the pre-migration catalog except `CANCELLED`; 002 aborted
+after the 5 s lock timeout without committing and succeeded on retry; `db push` (unchanged schema and one
+harmless change) kept all 26 CHECK constraints, both partial unique indexes and RLS.
+
+**Stage 2C (personal DB, 2026-12-12 06:06–06:07 UTC).** Applied files (SHA-256): `001` `3082212530d5e4b6563ba8a788b8f6f000213f8cad1a5f82ecc52bae7151ef81`,
+`002` `6a2a790483cd94b36d7943fdee7bd55395d726187c0daccd72c9741ca57ac83f`, `003` `73f7f9c4b64a57ef83d353c0fbfda090e24fef39c4078fa1eac051976692f348`
+— identical to the locally tested versions; all SUCCESS. Row counts unchanged (User 22, EmployeeProfile 22,
+AuthSession 1, AuditEvent 622, Assignment 0); no data-changing statement on existing tables.
+
+**Stage 2D (personal DB).** 2,103 passed checks, 0 failures: integrity 86, security 102, read-only schema
+190, offline suites 1,202, local HTTP suites 523. Read-only `migrate diff` empty before and after the HTTP
+tests. No synthetic rows remain; User, EmployeeProfile, Assignment and AuthSession are content-identical to
+before the tests (excluding `updatedAt`). Expected history: the HTTP suites added 126 `AuditEvent` rows
+(kept by design); their 13 test sessions were removed.
+
+**Fixes made during verification (test harness only, no SQL or production change).** Prisma reports a unique
+violation without the constraint name, so the integrity tests re-raise it with the name; PostgreSQL evaluates
+CHECK constraints in name order, so two cases that violate two CHECKs accept either name.
+
+**Limitations.**
+- The shared team database and production are not migrated; a client generated from this branch's schema
+  fails there. Migrating them needs a separate plan.
+- An empty diff proves only today's schema; the rule "no `prisma db push` against a migrated database"
+  stays until tooling (N6) is decided.
+- `CANCELLED` cannot be removed (enum values are permanent). The backup is a `public`-schema logical dump,
+  not a full Supabase project backup; the local restore used owners and ACLs, so a Supabase restore with
+  `--no-owner` is not exercised.
+- The local instance approximates Supabase (no Supabase schemas, extensions, event triggers or pooler;
+  `postgres` role attributes assumed).
+- Rules that need the Stage 3 service (cover-target shift kind, reassignment cycles, headcount sums) and
+  concurrency are not covered by database tests. The legacy compatibility gate (§23.6) is required before
+  Stage 3 writes scheduled or `CANCELLED` rows.
