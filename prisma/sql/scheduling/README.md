@@ -12,7 +12,7 @@ migrated.** Any further execution needs explicit approval and the procedure in
 | 3 | `003_verify_scheduling.sql` | READ ONLY, rolled back | verification; raises one exception listing all failures |
 | — | `rollback/002_compensate_scheduling_schema.sql` | one transaction | destructive compensation for 002, only while the new objects are empty and only with explicit confirmation |
 
-Attendance migrations (runbook §13). **Rehearsed locally; not applied to any Supabase database.**
+Attendance migrations (runbook §13). **Applied to the personal development database on 2026-12-13 (runbook §13.4); never to the shared one.**
 
 | Order | File | Transaction | Purpose |
 |---|---|---|---|

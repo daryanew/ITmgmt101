@@ -511,8 +511,8 @@ npm.cmd run test:e2e -- --no-build                reuse the current build
 
 ## 13. Attendance migrations 004-006
 
-**Status: rehearsed locally only. Applying them to the personal database needs explicit approval of the exact
-SQL. The shared database is never a target.**
+**Status: applied to the personal database on 2026-12-13 (§13.4). Do not run 004 or 005 there again. The shared
+database is never a target.**
 
 | Step | File | Transaction | Repeatable |
 |---|---|---|---|
@@ -562,3 +562,17 @@ rebuilt partial index) and SHARE ROW EXCLUSIVE on `User`; `lock_timeout` makes i
   can write to the database.
 - The enum value `NOT_PERFORMED` cannot be removed.
 - Code from before this change does not know `NOT_PERFORMED`; its Prisma Client fails on reading such a row.
+
+### 13.4 Apply log (personal database `kvfultpnrzixxllsxbwl`, commit `da3a6b6`, approved SQL)
+
+| Step | SHA-256 | Result |
+|---|---|---|
+| backup `..._20261212T230530Z_pre-migration_da3a6b6.dump`, 82,400 bytes | `e99530c9eb84b57b55deca8e6cc3ac9d0a4e57d8138c7f0f8407c0f49f68de9c` | verified; restore test passed (9 tables byte-identical, 191/191); local copy destroyed |
+| 004 | `1b4d85474b675d00a18119e0d0c90cf6375c34208ef747824f0a7729747c2125` | SUCCESS |
+| 005 | `253aabb060630d4ff034238ec3b6a20edae9f81ed5b4864ed18019c87ff17ea1` | SUCCESS |
+| 006 | `10df3e090bd7e1406772837fb90130be0b1f14274e29acc6ad5b5fec0c971e51` | SUCCESS |
+
+After: `verify-db-scheduling.mjs` 235/235, `verify-db-security.mjs` 138/138. Rows before and after (content hashes
+equal): User 22, EmployeeProfile 22, AuditEvent 1079, all other old tables 0; the three new tables are empty.
+`rollback/002_compensate_scheduling_schema.sql` is unchanged and must not be run without separate approval and
+concurrency protection.
