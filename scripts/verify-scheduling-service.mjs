@@ -346,7 +346,8 @@ for (const [label, first, second] of [
   check("dto assignment (own): exactly the allowlisted keys", keys(own) === [...dto.OWN_ASSIGNMENT_KEYS].sort().join(","));
   check("dto assignment (own): own decline reason and comment are visible to the owner", own.declineReasonCode === "ILLNESS" && own.declineComment === "fever");
   check("dto assignment (own): overrides only as acknowledged warning types (N8)", JSON.stringify(own.acknowledgedWarnings) === '[{"warningType":"OVERLAP","acknowledgedByManager":true}]');
-  check("dto assignment (own): no override reason, manager cancel reason or shift notes", !deepValues(own).includes("manager reason text") && !deepValues(own).includes("manager internal text") && !deepValues(own).includes("difficult"));
+  check("dto assignment (own): no override reason or shift notes", !deepValues(own).includes("manager reason text") && !deepValues(own).includes("difficult"));
+  check("dto assignment (own): the own cancellation reason is visible (§23.15)", own.cancelReason === assignment.cancelReason);
   const ownKeys = deepKeys(own);
   check("dto assignment (own): no worker-forbidden key anywhere", dto.WORKER_FORBIDDEN_KEYS.every((k) => !ownKeys.has(k)), [...ownKeys].filter((k) => dto.WORKER_FORBIDDEN_KEYS.includes(k)).join(","));
   check("dto assignment (own): nested shift is the employee projection", keys(own.shift) === [...dto.EMPLOYEE_SHIFT_KEYS].sort().join(","));

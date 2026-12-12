@@ -66,7 +66,10 @@ const ASSIGNMENT_SELECT = {
   assignee: { select: { id: true, displayName: true, isActive: true } },
 } satisfies Prisma.AssignmentSelect;
 
-export type AssignmentRow = Prisma.AssignmentGetPayload<{ select: typeof ASSIGNMENT_SELECT }>;
+export type AssignmentRow = Prisma.AssignmentGetPayload<{ select: typeof ASSIGNMENT_SELECT }> & {
+  /** Only on cancelled assignments: why it was cancelled (§23.15). */
+  cancelReason?: string | null;
+};
 
 /**
  * Managers (`assignments.view_all`) see every assignment and may filter by
@@ -87,11 +90,12 @@ export async function listAssignments(viewer: Viewer, filters: AssignmentListFil
   }
   if (filters.status) where.status = filters.status;
 
-  return prisma.assignment.findMany({
+  const rows = await prisma.assignment.findMany({
     where,
-    select: ASSIGNMENT_SELECT,
+    select: { ...ASSIGNMENT_SELECT, cancelReason: true },
     orderBy: [{ status: "asc" }, { dueAt: "asc" }, { createdAt: "desc" }],
   });
+  return rows.map(({ cancelReason, ...row }) => (row.status === "CANCELLED" ? { ...row, cancelReason } : row));
 }
 
 /**

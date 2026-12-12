@@ -211,6 +211,26 @@ check("shift test refuses a non-loopback --url", runShiftCli(["--expect-ref", TR
   check("shift test output contains no password or URL", !r.out.includes(PASSWORD) && !r.out.includes("postgresql://"));
 }
 
+// ---- Stage 3.3-3.5 database scripts (shared harness): refusals and dry run (never connects) ----
+for (const script of ["verify-deactivation-db.mjs", "verify-availability-db.mjs", "verify-scheduled-assignments-db.mjs"]) {
+  const run = (args, env) => {
+    const r = spawnSync(process.execPath, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", path.join(ROOT, "scripts", script), ...args], {
+      cwd: ROOT,
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env },
+      encoding: "utf8",
+    });
+    return { status: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  check(`${script} refuses without --allow-writes`, run(["--expect-ref", TRUSTED, "--dry-run"], syntheticEnv).status === 2);
+  check(`${script} refuses without --expect-ref`, run(["--allow-writes", "--dry-run"], syntheticEnv).status === 2);
+  check(`${script} refuses the shared database`, run(["--expect-ref", TRUSTED, "--allow-writes", "--dry-run"], { ...syntheticEnv, DIRECT_URL: session(SHARED, "ap-northeast-2") }).status === 2);
+  check(`${script} refuses a non-loopback --url`, run(["--expect-ref", TRUSTED, "--allow-writes", "--url", "https://example.com", "--dry-run"], syntheticEnv).status === 2);
+  check(`${script} refuses an odd --rounds`, run(["--expect-ref", TRUSTED, "--allow-writes", "--rounds", "5", "--dry-run"], syntheticEnv).status === 2);
+  const dry = run(["--expect-ref", TRUSTED, "--allow-writes", "--dry-run"], syntheticEnv);
+  check(`${script} dry run passes the guard without opening a connection`, dry.status === 0 && dry.out.includes("no connection opened"), dry.out);
+  check(`${script} output contains no password or URL`, !dry.out.includes(PASSWORD) && !dry.out.includes("postgresql://"));
+}
+
 // ---- backup helpers ----
 check("backup refuses an output folder inside the repository", checkOutDir(path.join(ROOT, "backups"))?.includes("outside the repository"));
 check("backup refuses a relative output folder", checkOutDir("backups")?.includes("absolute"));

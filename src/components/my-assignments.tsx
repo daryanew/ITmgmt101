@@ -102,7 +102,7 @@ export function MyAssignments() {
                 const current = assignment.status;
                 // Cancelled assignments are read-only (§23.6).
                 if (!isAssignmentStatus(current)) {
-                  return <p className="status-control status-final">Cancelled. This assignment can no longer be changed.</p>;
+                  return <p className="status-control status-final">Cancelled. This assignment can no longer be changed.{assignment.cancelReason ? ` Reason: ${assignment.cancelReason}` : ""}</p>;
                 }
                 const options = workerStatusOptions(current);
                 if (options.length <= 1) {

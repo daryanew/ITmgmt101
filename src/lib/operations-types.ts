@@ -21,6 +21,8 @@ export type WorkerRecord = {
 
 export type AssignmentRecord = {
   id: string;
+  /** Present on cancelled assignments only. */
+  cancelReason?: string | null;
   title: string;
   description: string | null;
   status: AssignmentDisplayStatus;

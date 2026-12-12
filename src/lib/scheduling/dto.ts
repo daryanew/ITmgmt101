@@ -6,9 +6,9 @@
 //
 //  Manager view   - operational detail, including decline reasons/comments,
 //                   cancellation reasons, shift notes and override reasons.
-//  Own view       - the employee's own assignment: own decline reason/comment;
-//                   overrides only as "acknowledged by a manager" + warning type
-//                   (N8); no shift notes, no manager cancellation reason, no
+//  Own view       - the employee's own assignment: own decline reason/comment and
+//                   cancellation reason (§23.15); overrides only as "acknowledged
+//                   by a manager" + warning type (N8); no shift notes, no
 //                   internal ids of other people.
 //  Crew view (N3) - display name, Team Lead flag and duty only.
 //  Unavailability - owner and managers only (reason and note); no DTO exists
@@ -193,13 +193,13 @@ export function toManagerAssignmentDto(a: AssignmentSource) {
 export const OWN_ASSIGNMENT_KEYS = [
   "id", "shiftId", "status", "responseStatus", "responseSource", "respondedAt", "plannedStartAt", "plannedEndAt",
   "travelBeforeMinutes", "travelAfterMinutes", "dutySpecialization", "isTeamLead", "lateAcceptance", "lateWithdrawal",
-  "declineReasonCode", "declineComment", "cancelledAt", "version", "acknowledgedWarnings", "shift",
+  "declineReasonCode", "declineComment", "cancelledAt", "cancelReason", "version", "acknowledgedWarnings", "shift",
 ] as const;
 
 /**
  * The employee's own assignment. Overrides appear only as acknowledged warning
- * types (N8). The manager's cancellation reason is not included (it is internal
- * manager text; showing it to the employee would need a separate approval).
+ * types (N8). The cancellation reason of their own assignment is included: the
+ * employee is told why it was cancelled (§23.15).
  */
 export function toOwnAssignmentDto(a: AssignmentSource) {
   const types = [...new Set((a.overrides ?? []).map((o) => o.warningType))].sort();
@@ -221,6 +221,7 @@ export function toOwnAssignmentDto(a: AssignmentSource) {
     declineReasonCode: a.declineReasonCode,
     declineComment: a.declineComment,
     cancelledAt: iso(a.cancelledAt),
+    cancelReason: a.cancelReason,
     version: a.version,
     acknowledgedWarnings: types.map((warningType) => ({ warningType, acknowledgedByManager: true as const })),
     shift: a.shift ? toEmployeeShiftDto(a.shift) : null,
@@ -258,6 +259,6 @@ export function toUnavailabilityDto(u: UnavailabilitySource) {
 
 /** Fields that must never appear in any worker-facing DTO (checked by tests). */
 export const WORKER_FORBIDDEN_KEYS = [
-  "notes", "cancelReason", "reason", "note", "managerNotes", "phone", "telegramId", "assigneeId",
+  "notes", "reason", "note", "managerNotes", "phone", "telegramId", "assigneeId",
   "respondedById", "cancelledById", "createdById", "headcount",
 ] as const;

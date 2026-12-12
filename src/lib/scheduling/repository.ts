@@ -266,6 +266,50 @@ export async function loadUnavailabilityFacts(tx: RepositoryClient, userId: stri
   return rows.map(toUnavailabilityFacts);
 }
 
+export type AssigneeFacts = {
+  assignments: Map<string, Array<ReturnType<typeof toAssignmentFacts>>>;
+  unavailability: Map<string, UnavailabilityFacts[]>;
+  specializations: Map<string, string[]>;
+};
+
+/**
+ * The facts detectConflicts needs for several employees at once (three queries,
+ * whatever the number of people), for every time that can touch `schedules`.
+ * Call under each employee's scheduling lock.
+ */
+export async function loadAssigneeFacts(tx: RepositoryClient, userIds: readonly string[], schedules: readonly ScheduleInput[]): Promise<AssigneeFacts> {
+  const windows = schedules.map(conflictWindow);
+  const start = new Date(Math.min(...windows.map((w) => w.start.getTime())));
+  const end = new Date(Math.max(...windows.map((w) => w.end.getTime())));
+  const ids = [...new Set(userIds)];
+
+  const assignmentRows = await tx.assignment.findMany({
+    where: {
+      assigneeId: { in: ids },
+      shiftId: { not: null },
+      status: { not: "CANCELLED" },
+      responseStatus: { in: ["PENDING", "ACCEPTED"] },
+      plannedStartAt: { lt: end },
+      plannedEndAt: { gt: start },
+    },
+    select: ASSIGNMENT_FACTS_SELECT,
+    orderBy: { id: "asc" },
+  });
+  const blocks = await tx.employeeUnavailability.findMany({
+    where: { userId: { in: ids }, startsAt: { lt: end }, endsAt: { gt: start } },
+    select: { ...UNAVAILABILITY_FACTS_SELECT, userId: true },
+    orderBy: { id: "asc" },
+  });
+  const profiles = await tx.employeeProfile.findMany({ where: { userId: { in: ids } }, select: { userId: true, specializations: true } });
+
+  const facts: AssigneeFacts = { assignments: new Map(), unavailability: new Map(), specializations: new Map() };
+  const push = <T>(map: Map<string, T[]>, key: string, value: T) => map.set(key, [...(map.get(key) ?? []), value]);
+  for (const row of assignmentRows) push(facts.assignments, row.assigneeId, toAssignmentFacts(row as AssignmentFactsRow));
+  for (const block of blocks) push(facts.unavailability, block.userId, toUnavailabilityFacts(block));
+  for (const profile of profiles) facts.specializations.set(profile.userId, profile.specializations);
+  return facts;
+}
+
 export async function loadOverrideRecords(tx: RepositoryClient, assignmentId: string): Promise<OverrideRecord[]> {
   const rows = await tx.schedulingOverride.findMany({ where: { assignmentId }, select: OVERRIDE_FACTS_SELECT, orderBy: { id: "asc" } });
   return rows.map((row) => toOverrideRecord(row as OverrideFactsRow));
