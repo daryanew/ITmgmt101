@@ -1898,3 +1898,22 @@ list replaces §23.20 and §23.26 as the input for its next revision.
 
 For the bot: send `expectedVersion` with every write on a scheduled assignment, and ask again when a schedule
 change returns an accepted assignment to PENDING.
+
+### 23.32 Package 3 verification (Stages 3.10-3.12, 2026-12-13)
+
+- **Local package verification** (20 rounds per race, 10 in each order): 19 offline suites with 2,261 checks, tsc,
+  lint, production build and 10 database suites with 444 checks. 100 s.
+- **Demo-login suites** on a disposable local copy, as in §23.21: `verify-dev-auth` 60/60, `verify-employees`
+  245/245, `verify-assignments` 293/293.
+- **Personal database:** schema 190/190, security 102/102, integrity 86/86, then every scheduling database suite at
+  6 rounds (3 in each order): shifts 83/83, deactivation 28/28, availability 35/35, scheduled-assignments 62/62,
+  conflicts 49/49, responses 61/61, staffing 27/27, reschedule 48/48, reporting 20/20, locks 31/31. All nine
+  tables identical before and after.
+- **One harness defect fixed.** The first local run failed one lock check (30/31): the writer was blocked correctly
+  but locked "+1199 ms" after the reader, against a nominal hold of 1200 ms. A Node timer can fire about 1 ms early
+  by `Date.now()` (reproduced separately: 2 of 100 timers). The check now compares with the moment the holder
+  starts to release. Blocking observation is unchanged; no margin, no retry.
+- **Time:** remote step 35 minutes (Package 2: 101 minutes at 20 rounds). The full remote 20-round run on every
+  suite (`run-tests.mjs final`) is **still required before the final Pull Request** and has not been run for
+  Package 3.
+- **Not covered:** workload and recommendations take no locks and have no race of their own.
