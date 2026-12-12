@@ -360,7 +360,7 @@ for (const [label, first, second] of [
   check("dto crew: no ids, contact data, reasons or workload", !deepValues(crew).includes("w2") && !deepValues(crew).includes("999") && !deepKeys(crew).has("declineComment"));
   check("dto crew: deterministic order (lead first, then name)", crew.map((m) => m.displayName).join(",") === "Ann,Abe,Bob");
 
-  const u = dto.toUnavailabilityDto({ id: "u1", userId: "w1", startsAt: D("2030-06-01T00:00:00Z"), endsAt: D("2030-06-02T00:00:00Z"), reason: "SICK", note: "doctor", createdById: "w1" });
+  const u = dto.toUnavailabilityDto({ id: "u1", userId: "w1", startsAt: D("2030-06-01T00:00:00Z"), endsAt: D("2030-06-02T00:00:00Z"), reason: "SICK", note: "doctor", createdById: "w1", updatedAt: D("2030-05-01T00:00:00Z") });
   check("dto unavailability: exactly the allowlisted keys (owner/manager view)", keys(u) === [...dto.UNAVAILABILITY_KEYS].sort().join(","));
   check("dto unavailability: no DTO exists for other workers (by design)", !Object.keys(dto).some((k) => /unavailability/i.test(k) && /crew|other|public|worker/i.test(k)));
 }

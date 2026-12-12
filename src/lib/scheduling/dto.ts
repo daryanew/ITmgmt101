@@ -248,12 +248,12 @@ export function toCrewDto(members: readonly CrewSource[]) {
 // ---------------------------------------------------------------------------
 // Unavailability (owner and managers only)
 
-export type UnavailabilitySource = { id: string; userId: string; startsAt: Date; endsAt: Date; reason: string; note: string | null };
-export const UNAVAILABILITY_KEYS = ["id", "userId", "startsAt", "endsAt", "reason", "note"] as const;
+export type UnavailabilitySource = { id: string; userId: string; startsAt: Date; endsAt: Date; reason: string; note: string | null; updatedAt: Date };
+export const UNAVAILABILITY_KEYS = ["id", "userId", "startsAt", "endsAt", "reason", "note", "updatedAt"] as const;
 
 /** For the owner and for managers. Never returned for another worker's block. */
 export function toUnavailabilityDto(u: UnavailabilitySource) {
-  return { id: u.id, userId: u.userId, startsAt: iso(u.startsAt), endsAt: iso(u.endsAt), reason: u.reason, note: u.note };
+  return { id: u.id, userId: u.userId, startsAt: iso(u.startsAt), endsAt: iso(u.endsAt), reason: u.reason, note: u.note, updatedAt: iso(u.updatedAt) };
 }
 
 /** Fields that must never appear in any worker-facing DTO (checked by tests). */

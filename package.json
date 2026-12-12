@@ -31,7 +31,9 @@
     "db:scheduling:verify": "node --env-file=.env scripts/verify-db-scheduling.mjs",
     "db:scheduling:integrity": "node --env-file=.env scripts/verify-db-scheduling-integrity.mjs",
     "verify:deactivation": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-deactivation.mjs",
-    "db:deactivation:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-deactivation-db.mjs"
+    "db:deactivation:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-deactivation-db.mjs",
+    "verify:availability": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-availability.mjs",
+    "db:availability:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-availability-db.mjs"
   },
   "dependencies": {
     "@prisma/client": "^6.19.0",
