@@ -83,6 +83,8 @@ a.item:hover, .item-link:hover { border-color: #9aa89d; }
 .bar span:first-child { background: #4a6942; }
 .bar span:last-child { background: #b6ed72; }
 
+.outcome { position: sticky; z-index: 10; bottom: 8px; }
+.outcome > :is(div, p) { box-shadow: 0 6px 18px rgb(23 35 31 / 14%); }
 .big-actions { display: flex; flex-wrap: wrap; gap: 9px; }
 .big-actions button { min-height: 44px; flex: 1 1 140px; font-size: 14px; }
 
@@ -104,6 +106,7 @@ a.item:hover, .item-link:hover { border-color: #9aa89d; }
   .bottom-tabs a[aria-current="page"] { box-shadow: inset 0 3px 0 #4a6942; color: var(--ink); font-weight: 700; }
   .page-shell:has(.bottom-tabs) { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
   .page-shell .page-footer { margin-top: 32px; }
+  .outcome { bottom: calc(64px + env(safe-area-inset-bottom)); }
   /* 16px keeps phones from zooming into a focused field. */
   .field input, .field select, .field textarea { font-size: 16px; }
   .button-primary, .button-secondary, .button-danger { min-height: 42px; white-space: normal; }
