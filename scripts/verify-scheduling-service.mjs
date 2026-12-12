@@ -234,7 +234,9 @@ for (const [label, first, second] of [
   const expected = ["shift.create", "shift.update", "shift.cancel", "shift.long_duration_ack", "assignment.create", "assignment.respond", "assignment.status_change", "assignment.progress_correction", "assignment.manager_complete", "assignment.cancel", "assignment.reassign", "assignment.reschedule", "assignment.lead_change", "assignment.travel_cover", "scheduling.override", "availability.create", "availability.update", "availability.delete"];
   check("audit: action allowlist equals the §14 list", JSON.stringify(Object.keys(auditMod.SCHEDULING_AUDIT_ACTIONS).sort()) === JSON.stringify([...expected].sort()));
   check("audit: respond metadata keys equal §14", JSON.stringify(auditMod.SCHEDULING_AUDIT_ACTIONS["assignment.respond"]) === '["from","to","source","reasonCode","withdrawal","lateWithdrawal","lateAcceptance"]');
-  check("audit: no action allows a free-text key (reason/comment/note/notes)", Object.entries(auditMod.SCHEDULING_AUDIT_ACTIONS).every(([action, keys]) => keys.every((k) => !/^(comment|note|notes|declineComment|cancelReason)$/.test(k) && (k !== "reason" || action.startsWith("availability.")))));
+  // Approved 2026-12-12 (§23.23): the N9/N11 reason has no column, so these two actions keep it in the audit record.
+  const reasonAllowed = (action) => action.startsWith("availability.") || action === "assignment.manager_complete" || action === "assignment.progress_correction";
+  check("audit: no free-text key except the approved N9/N11 reason", Object.entries(auditMod.SCHEDULING_AUDIT_ACTIONS).every(([action, keys]) => keys.every((k) => !/^(comment|note|notes|declineComment|cancelReason)$/.test(k) && (k !== "reason" || reasonAllowed(action)))));
 }
 
 // ============================================================ 5. Errors

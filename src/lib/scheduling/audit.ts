@@ -9,6 +9,9 @@
 //  - Metadata holds codes, ids, numbers, booleans and ISO timestamps only -
 //    never free text (reasons, comments, notes stay in their own columns and
 //    out of the audit log). Per-action key allowlists keep the shape stable.
+//  - ONE approved exception (2026-12-12): the manager's mandatory reason for
+//    completing never-started work (N9) and for resetting work (N11) has no
+//    column of its own, so `reason` of exactly those two actions is free text.
 //  - The AuditEvent INSERT references the actor (AuditEvent.actorId -> User),
 //    so the actor's User row must already be locked by the transaction's single
 //    User lock statement (Stage 3.0 deadlock finding, §15). This is asserted
@@ -27,8 +30,8 @@ export const SCHEDULING_AUDIT_ACTIONS = {
   "assignment.create": ["shiftId", "assigneeId", "dutySpecialization", "isTeamLead", "warningTypes"],
   "assignment.respond": ["from", "to", "source", "reasonCode", "withdrawal", "lateWithdrawal", "lateAcceptance"],
   "assignment.status_change": ["from", "to"],
-  "assignment.progress_correction": ["from", "to"],
-  "assignment.manager_complete": ["from", "to"],
+  "assignment.progress_correction": ["from", "to", "reason"],
+  "assignment.manager_complete": ["from", "to", "reason"],
   "assignment.cancel": ["from", "shiftId", "viaShiftCancel"],
   "assignment.reassign": ["replacedAssignmentId", "newAssignmentId", "fromAssigneeId", "toAssigneeId"],
   "assignment.reschedule": ["effect", "previousResponse"],
@@ -72,7 +75,15 @@ export function validateSchedulingAuditEntry(entry: SchedulingAuditEntry): void 
     throw new AuditPolicyError("INVALID_ENTITY_ID", "Audit entity id is invalid.");
   }
   if (entry.metadata === undefined) return;
-  if (!isStructuredDetails(entry.metadata)) {
+  let structured: unknown = entry.metadata;
+  if (entry.action === "assignment.progress_correction" || entry.action === "assignment.manager_complete") {
+    const { reason, ...rest } = entry.metadata;
+    if (reason !== undefined && (typeof reason !== "string" || !reason.trim() || reason.length > 500)) {
+      throw new AuditPolicyError("FREE_TEXT_METADATA", "The audit reason must be text of at most 500 characters.");
+    }
+    structured = rest;
+  }
+  if (!isStructuredDetails(structured)) {
     throw new AuditPolicyError("FREE_TEXT_METADATA", "Audit metadata may contain only codes, ids, numbers, booleans and timestamps.");
   }
   const allowed = SCHEDULING_AUDIT_ACTIONS[entry.action] as readonly string[];

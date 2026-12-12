@@ -40,6 +40,28 @@ export function parseOverride(body: unknown): OverrideInput {
   };
 }
 
+export type RespondInput = { response: "ACCEPTED" | "DECLINED"; expectedVersion: number; reasonCode?: unknown; comment?: unknown };
+/** CANCELLED is not offered here: cancelling has its own endpoint. */
+export type ProgressInput = { status: "TODO" | "IN_PROGRESS" | "DONE"; expectedVersion: number; reason?: string };
+
+export function parseRespond(body: unknown): RespondInput {
+  const input = asObject(body, ["response", "expectedVersion", "reasonCode", "comment"]);
+  if (input.response !== "ACCEPTED" && input.response !== "DECLINED") invalid("response", "response must be ACCEPTED or DECLINED.");
+  if (input.response === "ACCEPTED" && (input.reasonCode !== undefined || input.comment !== undefined)) {
+    invalid("reasonCode", "A reason belongs to a decline only.");
+  }
+  // The reason code and the comment rule (D4) are checked by the lifecycle policy.
+  return { response: input.response, expectedVersion: version(input.expectedVersion), reasonCode: input.reasonCode, comment: input.comment };
+}
+
+export function parseProgress(body: unknown): ProgressInput {
+  const input = asObject(body, ["status", "expectedVersion", "reason"]);
+  if (input.status !== "TODO" && input.status !== "IN_PROGRESS" && input.status !== "DONE") invalid("status", "Unknown status.");
+  const parsed: ProgressInput = { status: input.status, expectedVersion: version(input.expectedVersion) };
+  if (input.reason !== undefined) parsed.reason = requiredReason(input.reason);
+  return parsed;
+}
+
 export function parseTravelCover(body: unknown): TravelCoverInput {
   const input = asObject(body, ["side", "transportAssignmentId", "expectedVersion"]);
   if (input.side !== "BEFORE" && input.side !== "AFTER") invalid("side", "side must be BEFORE or AFTER.");
