@@ -131,9 +131,15 @@ export async function runLockTests(url) {
    * until PostgreSQL has shown the other side blocked (or MAX_HOLD_MS passes,
    * and the round then fails its "shown blocked" check).
    */
+  // When the holder actually starts to release. Ordering is judged against this, not
+  // against lockedAt + the nominal hold: a Node timer can fire about 1 ms early by
+  // Date.now(), which made a correctly blocked waiter look early.
+  const releasing = (t) => (t.releasingAt = Date.now());
+
   async function holdLocks(t) {
     await sleep(HOLD_MS);
     while (t.first && !t.seenBlocking && Date.now() < t.lockedAt + MAX_HOLD_MS) await sleep(20);
+    releasing(t);
   }
 
   /**
@@ -255,7 +261,7 @@ export async function runLockTests(url) {
         firstLocked[earlier.label] += 1;
         if (overlapped(t1, t2)) overlapRounds += 1;
         // The earlier one holds its locks for HOLD_MS after acquiring them.
-        if (later.lockedAt >= earlier.lockedAt + HOLD_MS) serialized += 1;
+        if (later.lockedAt >= earlier.releasingAt) serialized += 1;
         if (observed.pairs.includes(`${later.label}<-${earlier.label}`)) observedRounds += 1;
         waits.push(later.lockedAt - earlier.lockedAt);
       }
@@ -315,6 +321,7 @@ export async function runLockTests(url) {
         await createLockSession(tx).users([ids.W2], mode);
         tt.lockedAt = Date.now();
         await sleep(hold);
+        releasing(tt);
       }) };
       const inserter = { label: "insert", run: (t) => rolledBackTx(clientB, t, async (tx, tt) => {
         await tx.auditEvent.create({ data: { actorId: ids.W2, action: "lock_test.fk", entityType: "LockTest", entityId: `${prefix}entity` } });
@@ -328,7 +335,7 @@ export async function runLockTests(url) {
       check(`S3 ${mode}: holder had the lock before the insert finished`, h.lockedAt > 0 && h.lockedAt < i.lockedAt);
       if (shouldBlock) {
         check(`S3 ${mode}: PostgreSQL showed the FK insert blocked by the holder`, blockedSeen, JSON.stringify(observed));
-        check(`S3 ${mode}: FK insert finished only after the hold ended`, i.lockedAt >= holdEnd, `insert at +${i.lockedAt - h.lockedAt} ms`);
+        check(`S3 ${mode}: FK insert finished only after the hold ended`, i.lockedAt >= h.releasingAt, `insert at +${i.lockedAt - h.lockedAt} ms`);
       } else {
         check(`S3 ${mode}: PostgreSQL never showed the FK insert blocked`, !blockedSeen && observed.polls > 0, JSON.stringify(observed));
         check(`S3 ${mode}: FK insert finished while the holder still held the lock`, i.lockedAt < holdEnd, `insert at +${i.lockedAt - h.lockedAt} ms`);
@@ -343,6 +350,7 @@ export async function runLockTests(url) {
         await createLockSession(tx).users([ids.W1], "FOR SHARE");
         tt.lockedAt = Date.now();
         await sleep(hold);
+        releasing(tt);
       }) };
       const writer = { label: "update", run: (t) => rolledBackTx(clientB, t, async (tx, tt) => {
         await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${ids.W1} FOR UPDATE`;
@@ -351,7 +359,7 @@ export async function runLockTests(url) {
       const { t1: r, t2: w, observed } = await race(reader, writer);
       tally("S4", [r, w]);
       check("S4 FOR SHARE vs FOR UPDATE: PostgreSQL showed the writer blocked by the reader", observed.pairs.includes("update<-share"), JSON.stringify(observed));
-      check("S4 FOR SHARE vs FOR UPDATE: writer locked only after the reader's hold ended", overlapped(r, w) && w.lockedAt >= r.lockedAt + hold, `writer at +${w.lockedAt - r.lockedAt} ms`);
+      check("S4 FOR SHARE vs FOR UPDATE: writer locked only after the reader's hold ended", overlapped(r, w) && w.lockedAt >= r.releasingAt, `writer at +${w.lockedAt - r.lockedAt} ms`);
       evidence.push(`S4: writer locked ${w.lockedAt - r.lockedAt} ms after the reader (hold ${hold} ms)`);
     }
 
