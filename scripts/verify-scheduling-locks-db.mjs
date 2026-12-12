@@ -48,7 +48,8 @@ const ROUNDS = 20;
 // sample the waiting transaction several times. With 400 ms, one of 20 rounds
 // was serialized correctly but not sampled (first run, 2026-12-12).
 const HOLD_MS = 800;
-const HEAD_START_MS = 150;
+// Longest a first holder keeps its lock while waiting to be seen blocking the second.
+const MAX_HOLD_MS = 6000;
 const ROLLBACK = "LKTEST_ROLLBACK_ON_PURPOSE";
 
 function argValue(name) {
@@ -122,7 +123,17 @@ export async function runLockTests(url) {
     return out;
   }
 
-  const newT = (label) => ({ label, pid: null, startedAt: 0, lockedAt: 0, endedAt: 0, outcome: "", error: null });
+  const newT = (label) => ({ label, pid: null, startedAt: 0, lockedAt: 0, endedAt: 0, outcome: "", error: null, first: false, seenBlocking: false });
+
+  /**
+   * Keeps the locks for HOLD_MS. The side that locked first also keeps them
+   * until PostgreSQL has shown the other side blocked (or MAX_HOLD_MS passes,
+   * and the round then fails its "shown blocked" check).
+   */
+  async function holdLocks(t) {
+    await sleep(HOLD_MS);
+    while (t.first && !t.seenBlocking && Date.now() < t.lockedAt + MAX_HOLD_MS) await sleep(20);
+  }
 
   /**
    * Runs fn inside an interactive transaction on `client` and always rolls it
@@ -168,7 +179,10 @@ export async function runLockTests(url) {
         for (const row of rows) {
           const waiter = Number(row.pid) === t1.pid ? t1 : t2;
           const holder = waiter === t1 ? t2 : t1;
-          if ((row.blockers ?? []).map(Number).includes(holder.pid) && row.waitType === "Lock") seen.add(`${waiter.label}<-${holder.label}`);
+          if ((row.blockers ?? []).map(Number).includes(holder.pid) && row.waitType === "Lock") {
+            seen.add(`${waiter.label}<-${holder.label}`);
+            holder.seenBlocking = true;
+          }
         }
       }
       await sleep(10);
@@ -176,13 +190,16 @@ export async function runLockTests(url) {
     return { polls, pairs: [...seen] };
   }
 
-  /** Starts `first`, then `second` after a head start, while observing locks. */
+  /** Starts `first`, then `second` once `first` holds its lock, while observing locks. */
   async function race(first, second) {
     const t1 = newT(first.label);
     const t2 = newT(second.label);
     let done = false;
-    const p1 = first.run(t1);
-    await sleep(HEAD_START_MS);
+    let firstEnded = false;
+    t1.first = true;
+    const p1 = first.run(t1).finally(() => (firstEnded = true));
+    // The order is established by the lock itself, never by a timing assumption.
+    while (!t1.lockedAt && !firstEnded) await sleep(5);
     const p2 = second.run(t2);
     const obs = observeBlocking(t1, t2, () => done);
     await Promise.all([p1, p2]);
@@ -256,12 +273,12 @@ export async function runLockTests(url) {
       async (tx, t) => {
         await createLockSession(tx).users([ids.W1, ids.W2, ids.M1], "FOR NO KEY UPDATE");
         t.lockedAt = Date.now();
-        await sleep(HOLD_MS);
+        await holdLocks(t);
       },
       async (tx, t) => {
         await createLockSession(tx).users([ids.M1, ids.W2, ids.W1], "FOR NO KEY UPDATE");
         t.lockedAt = Date.now();
-        await sleep(HOLD_MS);
+        await holdLocks(t);
       },
     );
 
@@ -277,13 +294,13 @@ export async function runLockTests(url) {
         await locks.users([ids.W1, ids.M1], "FOR SHARE");
         t.lockedAt = Date.now();
         locks.assertUsersLocked([ids.M1], "lock test audit");
-        await sleep(HOLD_MS);
+        await holdLocks(t);
         await tx.auditEvent.create({ data: { actorId: ids.M1, action: "lock_test.audit", entityType: "LockTest", entityId: `${prefix}entity` } });
       },
       async (tx, t) => {
         await tx.$queryRaw`SELECT id FROM "User" WHERE id IN (${ids.M1}, ${ids.M2}, ${ids.W1}) ORDER BY id FOR UPDATE`;
         t.lockedAt = Date.now();
-        await sleep(HOLD_MS);
+        await holdLocks(t);
         await tx.$executeRaw`UPDATE "User" SET "isActive" = false WHERE id = ${ids.W1}`;
       },
     );
