@@ -676,7 +676,7 @@ Never exposed to other workers: decline reasons and comments, unavailability rea
 override reasons, phone numbers, workload. Audit metadata contains codes and IDs only — never free text,
 with one approved exception (decided 2026-12-12, during Stage 3.7). N9 and N11 require a reason, and no column
 exists for it, so `metadata.reason` of `assignment.manager_complete` and `assignment.progress_correction` holds
-the 1-500 character text. No API returns audit records, so it is readable only with database access. N9 is
+the 1-500 character text. The only API that returns it is the manager-only assignment history (§23.33). N9 is
 written by managers; N11 by the assignee or a manager (§6). Every other action and key still refuses text with
 spaces or punctuation. Since Package 3 each action and key also has its own value rule (code list, record id,
 count, flag or time, §23.28); record ids are only checked for their shape, so services must still never pass user
@@ -1917,3 +1917,24 @@ change returns an accepted assignment to PENDING.
   suite (`run-tests.mjs final`) is **still required before the final Pull Request** and has not been run for
   Package 3.
 - **Not covered:** workload and recommendations take no locks and have no race of their own.
+
+### 23.33 Read views for the user interface (2026-12-13)
+
+Approved as G1-G11 of `SCHEDULING_UI_PLAN.md`. All are reads: no schema change, no new rule, no locks. Existing
+response fields are unchanged; new data is added beside them.
+
+| Read | Permission | Adds |
+|---|---|---|
+| `GET /api/shifts/[id]/assignments` | `assignments.view_all` | rows with names, warnings, transport state, previous times, available actions |
+| `GET /api/assignments/[id]` | `assignments.view_all` | one assignment with its shift and employee |
+| `GET /api/me/assignments/[id]` | `schedule.view_own` | own detail with the warnings that block acceptance; another person's row is 404 |
+| `GET /api/assignments/[id]/history` | `audit.view` | audit entries, allowlisted keys; `reason` only for N9 and N11 |
+| `GET /api/employees/[userId]/schedule` | `schedule.view_all` | one employee's assignments |
+| `GET /api/availability?scope=team&from&to` | `schedule.view_all` | team time off, at most 92 days and 500 records |
+| `GET /api/shifts?include=staffing` | `schedule.view_all` | `staffing` per shift |
+| `GET /api/me/schedule` | `schedule.view_own` | `details`: actions, transport state, previous times |
+| `GET /api/assignments/[id]/conflicts` | unchanged | `related` records and override `authors` |
+
+The action flags come from the lifecycle policy (`scheduling/actions.ts`). They only hide or show controls; every
+write is still checked again by the existing services. The offline check "no application code reads audit records"
+now allows exactly one reader, `scheduling/view-service.ts`, and checks that history needs `audit.view`.

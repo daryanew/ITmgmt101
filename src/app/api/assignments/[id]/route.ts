@@ -1,12 +1,27 @@
 import { NextResponse } from "next/server";
-import { requireUser } from "@/lib/auth/authorize";
+import { requirePermission, requireUser } from "@/lib/auth/authorize";
 import { assignmentErrorResponse, updateAssignmentStatus } from "@/lib/assignments/service";
 import { isValidAssignmentId, parseAssignmentStatusUpdate } from "@/lib/assignments/validation";
 import { rejectCrossOriginRequest } from "@/lib/employees/service";
+import { schedulingErrorResponse } from "@/lib/scheduling/http";
+import { getAssignmentForManager } from "@/lib/scheduling/view-service";
 
 export const dynamic = "force-dynamic";
 
 type RouteContext = { params: Promise<{ id: string }> };
+
+// GET /api/assignments/[id] - assignments.view_all. One scheduled assignment.
+export async function GET(_request: Request, context: RouteContext) {
+  try {
+    const actor = await requirePermission("assignments.view_all");
+    const { id } = await context.params;
+    return NextResponse.json(await getAssignmentForManager(actor, id));
+  } catch (error) {
+    const response = schedulingErrorResponse(error);
+    if (response) return response;
+    throw error;
+  }
+}
 
 // PATCH /api/assignments/[id]  body: { status, expectedStatus? }
 // Managers: any valid change. Workers: only their own assignments and only the

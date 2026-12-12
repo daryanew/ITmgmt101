@@ -85,7 +85,10 @@ Scheduling routes (request bodies, rules and audit actions: `SCHEDULING_DESIGN.m
 | Assignment `cancel`, `reassign`, `conflicts`, `overrides`, `travel-cover`, `timing`, `end` | `assignments.manage` |
 | Assignment `respond`, `progress` | own assignment, or `assignments.manage` |
 | `GET`/`POST /api/availability`, `PATCH`/`DELETE /api/availability/[id]` | `availability` records (own, or manager) |
-| `GET /api/me/schedule` | `schedule.view_own` |
+| `GET /api/me/schedule`, `GET /api/me/assignments/[id]` | `schedule.view_own` |
+| `GET /api/shifts/[id]/assignments`, `GET /api/assignments/[id]` | `assignments.view_all` |
+| `GET /api/assignments/[id]/history` | `audit.view` |
+| `GET /api/employees/[userId]/schedule`, `GET /api/availability?scope=team` | `schedule.view_all` |
 | `GET /api/workload` / `GET /api/me/workload` | `workload.view_all` / `workload.view_own` |
 | `GET /api/employees/[userId]/deactivation-impact` | `employees.manage` |
 

@@ -173,12 +173,15 @@ for (const [action, keys] of Object.entries(audit.SCHEDULING_AUDIT_ACTIONS)) {
 check("audit: a single word is accepted by record-id keys only", tokens.length > 0 && tokens.every((key) => /Ids?$/.test(key)), [...new Set(tokens)].join(", "));
 check("audit: a code of another field is refused", (await code(entry("assignment.status_change", { from: "ACCEPTED" }))) === "INVALID_METADATA_VALUE" && (await code(entry("assignment.respond", { source: "SYSTEM" }))) === "INVALID_METADATA_VALUE");
 
-// Visibility: nothing in the application reads audit records back.
+// Visibility: only the UI read views read audit records back (design §23.33): the
+// manager-only history, and the previous times shown for a reconfirmation.
 const { readdirSync, readFileSync } = await import("node:fs");
 const readers = readdirSync("src", { recursive: true })
   .filter((file) => /\.(ts|tsx|mjs)$/.test(file))
   .filter((file) => /auditEvent\s*\.\s*(find|count|aggregate|groupBy)|FROM\s+"AuditEvent"|auditEvents\s*:/i.test(readFileSync(`src/${file}`, "utf8")));
-check("audit: no application code reads audit records", readers.length === 0, readers.join(", "));
+check("audit: only the read views read audit records", readers.map((f) => f.replaceAll("\\", "/")).join() === "lib/scheduling/view-service.ts", readers.join(", "));
+const viewSource = readFileSync("src/lib/scheduling/view-service.ts", "utf8");
+check("audit: the history view needs audit.view", /function getAssignmentHistory\b[\s\S]{0,200}requirePermission\(actor, "audit\.view"\)/.test(viewSource));
 check("audit: free-text reason allowed for N9 and N11", !(await code(entry("assignment.manager_complete", { reason: "free text here" }))) && !(await code(entry("assignment.progress_correction", { reason: "free text here" }))));
 check("audit: free text refused elsewhere", (await code(entry("availability.create", { reason: "free text here" }))) === "FREE_TEXT_METADATA" && (await code(entry("assignment.status_change", { from: "free text here" }))) === "FREE_TEXT_METADATA");
 

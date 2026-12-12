@@ -43,6 +43,8 @@
     "verify:staffing": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-staffing.mjs",
     "db:staffing:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-staffing-db.mjs",
     "verify:reschedule": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-reschedule.mjs",
+    "verify:views": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-views.mjs",
+    "db:views:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-views-db.mjs",
     "verify:reporting": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-reporting.mjs",
     "db:reporting:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-reporting-db.mjs",
     "test:dev": "node scripts/run-tests.mjs dev",
@@ -50,13 +52,20 @@
     "db:reschedule:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-reschedule-db.mjs"
   },
   "dependencies": {
+    "@fullcalendar/core": "^6.1.22",
+    "@fullcalendar/daygrid": "^6.1.22",
+    "@fullcalendar/react": "^6.1.22",
+    "@fullcalendar/timegrid": "^6.1.22",
     "@prisma/client": "^6.19.0",
+    "@tanstack/react-query": "^5.108.7",
     "jose": "^6.3.1",
     "next": "^15.5.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.0",
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",

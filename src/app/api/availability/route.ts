@@ -3,7 +3,9 @@ import { requireUser } from "@/lib/auth/authorize";
 import { rejectCrossOriginRequest } from "@/lib/employees/service";
 import { createUnavailability, listUnavailability } from "@/lib/scheduling/availability-service";
 import { parseUnavailabilityCreate, parseUnavailabilityFilters } from "@/lib/scheduling/availability-validation";
+import { SchedulingError } from "@/lib/scheduling/errors";
 import { readJsonBody, schedulingErrorResponse } from "@/lib/scheduling/http";
+import { listTeamAvailability } from "@/lib/scheduling/view-service";
 
 export const dynamic = "force-dynamic";
 
@@ -12,8 +14,16 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   try {
     const actor = await requireUser();
-    const filters = parseUnavailabilityFilters(new URL(request.url).searchParams);
-    return NextResponse.json(await listUnavailability(actor, filters));
+    const params = new URL(request.url).searchParams;
+    // ?scope=team&from=&to= - everyone's time off, schedule.view_all.
+    if (params.has("scope")) {
+      if (params.getAll("scope").join() !== "team" || params.has("userId") || params.has("cursor")) {
+        throw new SchedulingError("VALIDATION_FAILED", "scope=team takes only from and to.", { fields: ["scope"] });
+      }
+      params.delete("scope");
+      return NextResponse.json(await listTeamAvailability(actor, parseUnavailabilityFilters(params)));
+    }
+    return NextResponse.json(await listUnavailability(actor, parseUnavailabilityFilters(params)));
   } catch (error) {
     const response = schedulingErrorResponse(error);
     if (response) return response;
