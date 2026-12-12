@@ -74,6 +74,21 @@ Record-level rules are listed in `RECORD_ACCESS` in `permissions.ts`, with read 
 | `POST /api/assignments` | `assignments.manage`; assignee must be an active WORKER | `assignment.create` |
 | `PATCH /api/assignments/[id]` | `assignment.updateStatus` (owner from the database) + transition rules | `assignment.status_change` |
 
+Scheduling routes (request bodies, rules and audit actions: `SCHEDULING_DESIGN.md` §23.16-23.30):
+
+| Route | Permission / rule |
+|---|---|
+| `GET /api/shifts`, `GET /api/shifts/[id]`, `GET /api/shifts/[id]/staffing` | `schedule.view_all` |
+| `POST /api/shifts`, `PATCH /api/shifts/[id]`, shift `cancel`, `requirements`, `long-duration-ack`, `reschedule` (and preview) | `schedule.manage` |
+| `POST /api/shifts/[id]/assignments`, `team-lead`; `GET /api/shifts/[id]/recommendations` | `assignments.manage` |
+| `GET /api/shifts/[id]/crew` | `shiftCrew.read` |
+| Assignment `cancel`, `reassign`, `conflicts`, `overrides`, `travel-cover`, `timing`, `end` | `assignments.manage` |
+| Assignment `respond`, `progress` | own assignment, or `assignments.manage` |
+| `GET`/`POST /api/availability`, `PATCH`/`DELETE /api/availability/[id]` | `availability` records (own, or manager) |
+| `GET /api/me/schedule` | `schedule.view_own` |
+| `GET /api/workload` / `GET /api/me/workload` | `workload.view_all` / `workload.view_own` |
+| `GET /api/employees/[userId]/deactivation-impact` | `employees.manage` |
+
 All `POST`/`PATCH` routes also call `rejectCrossOriginRequest` (matching `Origin`, JSON body only).
 
 ## Mandatory rules for every business endpoint

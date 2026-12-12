@@ -447,8 +447,10 @@ npm.cmd run db:conflicts:verify -- --expect-ref <ref> --allow-writes --url http:
 npm.cmd run db:responses:verify -- --expect-ref <ref> --allow-writes --url http://127.0.0.1:3000
 npm.cmd run db:staffing:verify -- --expect-ref <ref> --allow-writes --url http://127.0.0.1:3000
 npm.cmd run db:reschedule:verify -- --expect-ref <ref> --allow-writes --url http://127.0.0.1:3000
+npm.cmd run db:reporting:verify -- --expect-ref <ref> --allow-writes --url http://127.0.0.1:3000
 ```
 
+- The last command checks workload and recommendations (Stages 3.10-3.11); it has no races of its own.
 - Same guards, synthetic data and baseline comparison as §10.8. Personal development database only.
 - A 20-round run of one suite can take more than ten minutes; run it in the background.
 

@@ -4,7 +4,8 @@ Owner: Member 2 (Employee Assignment & Workload Management).
 Status: **design approved; Stage 0 (this document) and Stage 1 (pure logic) implemented; Stage 2
 (schema, reviewed SQL migrations, security, guard, backup, migration and verification) completed and
 accepted on 2026-12-12 — §23, results in §23.12. Stage 3.0 (legacy compatibility gate) completed and
-verified on 2026-12-12 — §23.6, results in §23.13. Stage 3.1 and later not started.**
+verified on 2026-12-12 — §23.6, results in §23.13. Stages 3.1-3.12 (scheduling backend and API) implemented;
+verification in §23.21, §23.27 and §23.32. No scheduling UI yet.**
 
 > **APPLIED ONLY TO THE PERSONAL DEVELOPMENT DATABASE** (`iosis-employee-dev`, ref `kvfultpnrzixxllsxbwl`) on
 > 2026-12-12 (Stage 2C). The shared team database and production have **not** received the migration.
@@ -636,7 +637,7 @@ contributes its occupancy segments (operational + uncovered travel), clipped to 
 - Population is supplied by the caller: historical reporting may include inactive employees who had assignments
   in the period (flagged); recommendation eligibility uses active WORKERs only. These are never mixed.
 
-## 13. Explainable staffing recommendations (later stage)
+## 13. Explainable staffing recommendations (implemented in Stage 3.11, §23.30)
 
 Deterministic, rule-based, every candidate shows its reasons; no machine learning or opaque scores; the manager
 makes the final decision. Order of evaluation: (1) active WORKER, (2) not already active on the shift,
@@ -677,8 +678,14 @@ with one approved exception (decided 2026-12-12, during Stage 3.7). N9 and N11 r
 exists for it, so `metadata.reason` of `assignment.manager_complete` and `assignment.progress_correction` holds
 the 1-500 character text. No API returns audit records, so it is readable only with database access. N9 is
 written by managers; N11 by the assignee or a manager (§6). Every other action and key still refuses text with
-spaces or punctuation; a single token is indistinguishable from a code, so services must never pass user input
-into any other key.
+spaces or punctuation. Since Package 3 each action and key also has its own value rule (code list, record id,
+count, flag or time, §23.28); record ids are only checked for their shape, so services must still never pass user
+input into any other key.
+
+**Mandatory UI requirement:** any screen, export or API that shows audit records must show the N9 and N11 reasons
+to **managers only**. Employees must never receive them, and the field where the reason is typed must say that
+managers will read it.
+
 Specialization and Team Lead are never used for authorization. Authentication, sessions, Telegram login and
 dev-auth safeguards are unchanged.
 
@@ -1824,3 +1831,70 @@ unavailability row. Employees cannot accept or decline yet (3.7), so every new s
     insert ran before the holder had locked). With the order taken from the lock itself: 31/31 in three runs.
   - N4 race in `verify-assignments`: the two requests overlapped in 18 of 20 rounds (15 ms head start against
     14-41 ms requests). With requests queued on a held row: 293/293 in three runs.
+
+### 23.28 Package 2 review findings (2026-12-13)
+
+- **Audit values are validated per action** (`src/lib/scheduling/audit.ts`). Every action lists its allowed keys,
+  and every key has one rule: a fixed code list, a record id, a whole count, a flag or an ISO time. The only text
+  rule belongs to the N9 and N11 `reason` (§14). A refused value is `INVALID_METADATA_VALUE`.
+- **The real profile edit is raced against acceptance.** `db:responses` now calls `updateEmployeeProfile` instead
+  of holding a plain row lock. Both succeed in either order, one has to wait, and both changes are checked.
+- **Manager-only access to the N9 and N11 reasons** is a mandatory UI requirement (§14).
+
+### 23.29 Stage 3.10: workload
+
+| Endpoint | Permission | Query |
+|---|---|---|
+| `GET /api/workload` | `workload.view_all` | `period=day\|week\|month&date=YYYY-MM-DD` (default: the current week), or `from=&to=` (both inclusive, at most 366 days) |
+| `GET /api/me/workload` | `workload.view_own` | the same |
+
+- Computed on every request by the core of §12; nothing is stored. Times are integer milliseconds and dates are
+  Asia/Tashkent business dates; intervals are clipped to the period. Unknown or repeated parameters are refused.
+- Returned: assigned, confirmed, tentative, occupied, conflict and overlapping clock time; assigned, confirmed and
+  tentative time split into operational and travel; complexity counts; `eligibleAssignmentCount`; and the legacy
+  open tasks as `unscheduledBacklogCount`, never mixed into hours. A journey covered by a transport assignment is
+  counted once, also when the cover is partial.
+- **Manager report:** every active WORKER, including those with nothing scheduled, plus inactive ones who had
+  scheduled time in the period (`isActive: false`). It adds the team median, a rank and the difference from the
+  median for assigned and confirmed time (equal values share a rank), travel cover problems and invalid rows.
+- **Own report:** the employee's numbers only. No median, rank or colleague.
+- Reads take no locks: the report shows the data at about the time of the request.
+
+### 23.30 Stage 3.11: recommendations
+
+`GET /api/shifts/[id]/recommendations` (`assignments.manage`), with `duty`, `daysBefore` and `daysAfter` (default
+7 and 7: the 14-day window of §13).
+
+- Candidates are the active WORKERs. The work assessed is the shift's own times, **without** individual offsets or
+  travel, which are unknown until an assignment is made.
+- Order, compared key by key: assignable first; overlap none, then pending or duplicate transport, then accepted;
+  no declared unavailability; specialization for an open duty, then a covered duty, then none; less confirmed time
+  in the window; less tentative time; employee id. The response repeats this list as `order`.
+- Each candidate carries reason codes with a sentence each, `assignable`, confirmed and tentative time, and the
+  number of HIGH-complexity assignments as context only. Nothing about declines, illness reasons or withdrawals is
+  read, and there is no score.
+- Read-only: nothing is assigned or written, and creating an assignment checks everything again. A cancelled shift
+  is refused (`SHIFT_CANCELLED`); `duty` must be one of the shift's requirements.
+
+### 23.31 Telegram API contract: consolidated differences
+
+`docs/TELEGRAM_BOT_API_CONTRACT_DRAFT.md` is still **not edited**. It describes the code through Stage 3.1. This
+list replaces §23.20 and §23.26 as the input for its next revision.
+
+| Draft section | Draft says | Implemented |
+|---|---|---|
+| Intro, §0.1, §1.2 | Scheduled work has no endpoints | Every "planned" route exists (§23.16-23.30). Still no bot authentication or notifications; the shared database is still not migrated |
+| §1.2 | (not listed) | `POST /api/shifts/[id]/reschedule/preview`, `POST /api/assignments/[id]/end` |
+| §4.2 | Schedule query undecided; `cancelReason` to be added | `from`, `to`, `cursor`; the response has `nextCursor`; `cancelReason` is returned |
+| §5 | Success is `{ assignment, changed }` | Respond returns `{ assignment, withdrawal, lateWithdrawal, lateAcceptance }`; progress returns `{ assignment, changed }` |
+| §6.2 | Only the employee's progress rules | A manager may also call progress; N9 and N11 need `reason`, which no API returns |
+| §7.2 | Hours; `unscheduledOpenTasks`; parameters undecided | Milliseconds (`assignedMs` and others), `unscheduledBacklogCount`, operational/travel split, parameters as in §23.29 |
+| §7.3 | How a record is identified is undecided; no `updatedAt` | `/api/availability/[id]` with `expectedUpdatedAt`; `updatedAt` is returned; writes also return `overlappingAssignmentIds`; managers list with `?userId=` |
+| §8.1 | `{ "reason", "expectedVersion" }` | `cancelReason` for assignments and shifts; a legacy assignment uses `expectedStatus`; reassign takes `expectedVersion`, `assigneeId`, optional `cancelReason` and terms |
+| §8.2 | Preview and apply on one route | Separate preview route; apply needs `previewFingerprint`; timing and end as in §23.25 |
+| §11.1 | Structured errors planned; code list | Implemented on scheduling routes as `{ error, code, details? }` (field names in `details.fields`, not `fieldErrors`). Also `UNAVAILABILITY_IN_USE`, `TRAVEL_COVER_INVALID` (HTTP 422), and `DEACTIVATION_BLOCKED` on the employee status routes |
+| §7 (new) | (no recommendations detail) | Manager only (§23.30); not for the employee bot |
+| §4.3, §11.4, §13 | Proposed; "decide before stage 3.7" | `GET /api/me/assignments/[id]` and `Idempotency-Key` are **not** built; both decisions are still open |
+
+For the bot: send `expectedVersion` with every write on a scheduled assignment, and ask again when a schedule
+change returns an accepted assignment to PENDING.
