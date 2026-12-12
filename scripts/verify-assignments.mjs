@@ -697,15 +697,23 @@ if (baseUrl) {
     // actor FOR UPDATE (ID order). Either the reopen commits first (200) or it sees
     // the deactivation and is rejected (409 ASSIGNEE_INACTIVE). Never 5xx, never a
     // deadlock (no retries hide one), never a reopen for an already-inactive employee.
-    // Rounds alternate a short head start so that both transaction orders occur;
-    // the requests must still overlap in time in every round.
+    // Rounds alternate which request queues first on G's row, held by this test,
+    // so both transaction orders occur and the requests overlap in every round.
     const regG = await register("/api/employees", { displayName: `Verify Worker G ${runTag}`, telegramId: testTelegramId(7) }, m1.cookie);
     const userG = regG.json?.employee?.id;
     check("N4 race setup: worker G registered", regG.status === 201);
     const g1 = await createAssignment({ title: `${titlePrefix} N4 race`, assigneeId: userG }, m1.cookie);
     const g1Id = g1.json?.assignment?.id;
     const N4_ROUNDS = 20;
-    const HEAD_START_MS = 15;
+    /** Waits until PostgreSQL shows at least `n` sessions blocked on a lock. */
+    const waitForBlocked = async (n) => {
+      for (let i = 0; i < 250; i++) {
+        const [row] = await prisma.$queryRaw`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`;
+        if (row.n >= n) return true;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      return false;
+    };
     let reopenWins = 0;
     let deactivationFirst = 0;
     let serverErrors = 0;
@@ -715,20 +723,29 @@ if (baseUrl) {
       const ready = await setAssignmentStatus(g1Id, { status: "DONE" }, m1.cookie);
       if (ready.status !== 200) check(`N4 race ${round}: setup DONE`, false, `status ${ready.status}`);
       const spans = [];
-      const timed = async (delayMs, call) => {
-        if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      const timed = async (call) => {
         const start = performance.now();
         const response = await call();
         spans.push({ start, end: performance.now() });
         return response;
       };
-      // Odd rounds: the reopen starts first; even rounds: the deactivation starts first.
-      const reopenDelay = round % 2 === 1 ? 0 : HEAD_START_MS;
-      const offDelay = round % 2 === 1 ? HEAD_START_MS : 0;
-      const [reopen, off] = await Promise.all([
-        timed(reopenDelay, () => setAssignmentStatus(g1Id, { status: "TODO", expectedStatus: "DONE" }, m1.cookie)),
-        timed(offDelay, () => send("PATCH", `/api/team/${userG}`, { isActive: false }, m2.cookie)),
-      ]);
+      // Odd rounds: the reopen queues first; even rounds: the deactivation does.
+      const reopenCall = () => timed(() => setAssignmentStatus(g1Id, { status: "TODO", expectedStatus: "DONE" }, m1.cookie));
+      const offCall = () => timed(() => send("PATCH", `/api/team/${userG}`, { isActive: false }, m2.cookie));
+      const [firstCall, secondCall] = round % 2 === 1 ? [reopenCall, offCall] : [offCall, reopenCall];
+      let pending = [];
+      await prisma.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userG} FOR UPDATE`;
+          pending.push(firstCall());
+          const firstBlocked = await waitForBlocked(1);
+          pending.push(secondCall());
+          if (!firstBlocked || !(await waitForBlocked(2))) check(`N4 race ${round}: both requests queued on the held row`, false);
+        },
+        { timeout: 20000 },
+      );
+      const answers = await Promise.all(pending);
+      const [reopen, off] = round % 2 === 1 ? answers : [answers[1], answers[0]];
       if (Math.max(...spans.map((s) => s.start)) < Math.min(...spans.map((s) => s.end))) n4Overlaps += 1;
       if (reopen.status >= 500 || off.status >= 500) serverErrors += 1;
       if (reopen.status === 409 && reopen.json?.code === "ASSIGNEE_INACTIVE") deactivationFirst += 1;
