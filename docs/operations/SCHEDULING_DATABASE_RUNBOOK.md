@@ -439,3 +439,15 @@ npm.cmd run db:scheduled-assignments:verify -- --expect-ref <ref> --allow-writes
   existing account with the state before the run. Run one suite at a time.
 - The older `--url` suites (`verify-employees`, `verify-assignments`, `verify-dev-auth`) sign in as demo users and
   change them. Run them against a disposable local database, not against data you want to keep (§23.21).
+
+### 10.9 Stages 3.6-3.9 database tests
+
+```powershell
+npm.cmd run db:conflicts:verify -- --expect-ref <ref> --allow-writes --url http://127.0.0.1:3000
+npm.cmd run db:responses:verify -- --expect-ref <ref> --allow-writes --url http://127.0.0.1:3000
+npm.cmd run db:staffing:verify -- --expect-ref <ref> --allow-writes --url http://127.0.0.1:3000
+npm.cmd run db:reschedule:verify -- --expect-ref <ref> --allow-writes --url http://127.0.0.1:3000
+```
+
+- Same guards, synthetic data and baseline comparison as §10.8. Personal development database only.
+- A 20-round run of one suite can take more than ten minutes; run it in the background.

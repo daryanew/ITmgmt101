@@ -672,7 +672,13 @@ Existing permissions are reused (`src/lib/auth/permissions.ts`); one new permiss
 | Own workload | ✔ | ✔ own | `workload.view_own` |
 
 Never exposed to other workers: decline reasons and comments, unavailability reasons and notes, manager notes,
-override reasons, phone numbers, workload. Audit metadata contains codes and IDs only — never free text.
+override reasons, phone numbers, workload. Audit metadata contains codes and IDs only — never free text,
+with one approved exception (decided 2026-12-12, during Stage 3.7). N9 and N11 require a reason, and no column
+exists for it, so `metadata.reason` of `assignment.manager_complete` and `assignment.progress_correction` holds
+the 1-500 character text. No API returns audit records, so it is readable only with database access. N9 is
+written by managers; N11 by the assignee or a manager (§6). Every other action and key still refuses text with
+spaces or punctuation; a single token is indistinguishable from a code, so services must never pass user input
+into any other key.
 Specialization and Team Lead are never used for authorization. Authentication, sessions, Telegram login and
 dev-auth safeguards are unchanged.
 
@@ -680,7 +686,8 @@ dev-auth safeguards are unchanged.
 `shift.long_duration_ack`, `assignment.create`, `assignment.respond` (`{from, to, source, reasonCode,
 withdrawal, lateWithdrawal, lateAcceptance}`), `assignment.status_change`, `assignment.progress_correction`,
 `assignment.manager_complete`, `assignment.cancel`, `assignment.reassign`, `assignment.reschedule`
-(`{effect, previousResponse}`), `assignment.lead_change`, `assignment.travel_cover`, `scheduling.override`
+(`{shiftId, effect, previousResponse, previousStartsAt, previousEndsAt}`, and on a reconfirmation also
+`previousResponseSource, previousRespondedAt, previousRespondedById`), `assignment.lead_change`, `assignment.travel_cover`, `scheduling.override`
 (`{warningType, relatedId}`), `availability.create/update/delete`.
 
 ## 15. Transactions and lock order (design candidate — not yet proven deadlock-free)
@@ -1726,3 +1733,94 @@ unavailability row. Employees cannot accept or decline yet (3.7), so every new s
 - **Changed expectations (D9):** `verify-assignments` and race R6 of `verify-shifts-db` no longer expect a person
   with open work to be deactivated. Where N4 needs an inactive employee with open work (possible only for accounts
   deactivated before D9), the test sets that state directly.
+
+### 23.22 Stage 3.6: conflicts, overrides and travel cover
+
+| Endpoint | Permission | Body |
+|---|---|---|
+| `GET /api/assignments/[id]/conflicts` | `assignments.manage` | — |
+| `POST /api/assignments/[id]/overrides` — 201 created, 200 already recorded | `assignments.manage` | `warningType`, `relatedId`, `factsFingerprint`, `reason` |
+| `POST /api/assignments/[id]/travel-cover` | `assignments.manage` | `side`, `transportAssignmentId` (null removes), `expectedVersion` |
+
+- Warnings are computed from live facts; an override is valid only while its fingerprint matches them, otherwise it
+  is reported as stale. Overrides are append-only, and repeating a valid one changes nothing.
+- Before an override is written, the facts are recomputed under lock and a referenced unavailability row is locked.
+  A different result is `FACTS_CHANGED`. None is written for DONE, DECLINED or CANCELLED rows.
+- `TRAVEL_COVER_INVALID` is never overridable: setting an invalid link is refused (422), and a link that stops
+  working later is reported as a warning until corrected.
+- Coverage may be partial; a cancelled or declined transport row covers nothing.
+- The employee's own view lists only warnings with a currently valid override, never the reason.
+
+### 23.23 Stage 3.7: responses and progress
+
+| Endpoint | Permission | Body |
+|---|---|---|
+| `POST /api/assignments/[id]/respond` | own, or `assignments.manage` on behalf | `response`, `expectedVersion`; decline: `reasonCode`, `comment` |
+| `POST /api/assignments/[id]/progress` | own, or `assignments.manage` | `status`, `expectedVersion`, `reason` (N9, N11) |
+
+- Acceptance recomputes warnings and overrides inside the transaction and answers `ACCEPTANCE_GATED` with warning
+  types and record ids only.
+- Actor, source and time are stored for every response. Late acceptance and late withdrawal are flags; nothing is
+  penalized. The decline comment stays in its column and out of the audit log.
+- Other workers receive `NOT_FOUND`. The legacy PATCH still refuses scheduled rows (`USE_SCHEDULED_ENDPOINT`).
+- Locks: respond takes Shift SHARE, actor and assignee NO KEY UPDATE, the row FOR UPDATE; progress takes users
+  SHARE, then the row FOR UPDATE.
+
+### 23.24 Stage 3.8: staffing coverage and Team Lead
+
+| Endpoint | Permission | Body |
+|---|---|---|
+| `GET /api/shifts/[id]/staffing` | `schedule.view_all` | — |
+| `POST /api/shifts/[id]/team-lead` | `assignments.manage` | `assignmentId`, `expectedLeadAssignmentId` (both required, nullable) |
+
+- Coverage separates confirmed (accepted) from tentative (pending). Each person counts for at most the one duty on
+  their assignment. Requirement quantities are targets; `headcount` and the 200 limit are hard caps.
+- At most one active Team Lead per shift, also enforced by the partial unique index. The role adds no permission.
+
+### 23.25 Stage 3.9: schedule changes
+
+| Endpoint | Permission | Body |
+|---|---|---|
+| `POST /api/shifts/[id]/reschedule/preview` | `schedule.manage` | `startsAt`, `endsAt`, `expectedVersion` |
+| `POST /api/shifts/[id]/reschedule` | `schedule.manage` | the same, `previewFingerprint`, `longDurationAckReason` |
+| `PATCH /api/assignments/[id]/timing` | `assignments.manage` | `expectedVersion`, start/end offset and travel minutes |
+| `POST /api/assignments/[id]/end` | `assignments.manage` | `expectedVersion`, `endOffsetMinutes`, `travelAfterMinutes` |
+
+- Preview writes nothing and reports each row's effect, new times, warnings, overrides that would go stale and
+  travel links that would stop working. Apply recomputes under lock; a different result is `FACTS_CHANGED`.
+- Started or completed work blocks the whole shift change. CANCELLED and DECLINED rows are never touched. A
+  material change to an accepted row returns it to PENDING; the previous answer is kept in the audit record.
+- Offsets move with the shift. Removing travel on a side also removes that side's cover link.
+- `end` is the only change allowed to ongoing work: answer and progress are kept. There is no shift-level
+  extension of an ongoing shift.
+- Overrides are not edited by a schedule change; they become stale through their fingerprint.
+- Locks: shift change takes Shift NO KEY UPDATE, actor and active assignees, active rows FOR UPDATE; a single-row
+  change takes Shift SHARE, actor and assignee NO KEY UPDATE, the row FOR UPDATE.
+
+### 23.26 API contract differences from Stages 3.6-3.9
+
+`docs/TELEGRAM_BOT_API_CONTRACT_DRAFT.md` was not changed. To reconcile with the bot developer:
+
+- Request bodies are those in §23.22-23.25; all writes on an assignment use `expectedVersion`.
+- Error codes to handle: `ACCEPTANCE_GATED`, `FACTS_CHANGED`, `OVERRIDE_NOT_ALLOWED`, `TRAVEL_COVER_INVALID` (422),
+  `STALE_VERSION`, `TRANSITION_NOT_ALLOWED`, `INVALID_STATE`.
+- A schedule change can return an accepted assignment to PENDING, so the bot must ask again.
+
+### 23.27 Package 2 verification (Stages 3.6-3.9, 2026-12-13)
+
+- **Offline:** 18 suites, 2,200 checks; tsc, lint and production build.
+- **Personal database** (20 rounds per race, 10 in each order, PostgreSQL showing the block in every round):
+  `db:shifts` 83/83, `db:deactivation` 28/28, `db:availability` 35/35, `db:scheduled-assignments` 62/62,
+  `db:conflicts` 49/49, `db:responses` 61/61, `db:staffing` 27/27, `db:reschedule` 48/48, locks 31/31 (after the
+  harness fix below), schema 190/190, security 102/102, integrity 86/86. No deadlock, timeout, 5xx or retry in the
+  race suites. All nine tables identical to the state before the run.
+- **Demo-login suites** on a disposable local PostgreSQL, as in §23.21: `verify-dev-auth` 60/60,
+  `verify-employees` 245/245, `verify-assignments` 293/293.
+- **N9/N11 audit exception (§14):** every approved action and key refuses free text except those two reasons; no
+  application code reads audit records; over HTTP the reason appears in no employee or manager response.
+- **Two test-harness defects found and fixed.** Both ordered two operations by a fixed head start; assertions are
+  unchanged and nothing is retried.
+  - Lock test: first run 30/31 (one S1 block not observed); an unchanged rerun gave 27/31 (the same, and in S3 the
+    insert ran before the holder had locked). With the order taken from the lock itself: 31/31 in three runs.
+  - N4 race in `verify-assignments`: the two requests overlapped in 18 of 20 rounds (15 ms head start against
+    14-41 ms requests). With requests queued on a held row: 293/293 in three runs.
