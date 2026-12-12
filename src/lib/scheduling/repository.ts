@@ -15,6 +15,7 @@ import type { Prisma } from "@prisma/client";
 import type { AssignmentFacts } from "./assignment-facts";
 import type { ConflictInput, OverrideRecord, UnavailabilityFacts } from "./conflicts";
 import { TECHNICAL_MAX_TRAVEL_MINUTES, type ScheduleInput } from "./effective-time";
+import { ACTIVE_STAFFING_RESPONSES, ACTIVE_STAFFING_STATUSES } from "./staffing";
 import type { Complexity, ProgressStatus, ResponseStatus, SchedulingWarningType, ShiftKind } from "./types";
 
 const MINUTE_MS = 60_000;
@@ -84,6 +85,81 @@ export const CREW_SELECT = {
   dutySpecialization: true,
   assignee: { select: { displayName: true } },
 } satisfies Prisma.AssignmentSelect;
+
+/** Manager view of one shift (dto.ts projects it). */
+export const SHIFT_SELECT = {
+  id: true,
+  title: true,
+  locationLabel: true,
+  kind: true,
+  status: true,
+  startsAt: true,
+  endsAt: true,
+  complexity: true,
+  headcount: true,
+  notes: true,
+  version: true,
+  cancelledAt: true,
+  cancelReason: true,
+  longDurationAckReason: true,
+  longDurationAckAt: true,
+  longDurationAckStartsAt: true,
+  longDurationAckEndsAt: true,
+  requirements: { select: { specialization: true, quantity: true }, orderBy: { specialization: "asc" } },
+} satisfies Prisma.ShiftSelect;
+
+/** Where-clause of the shift's active assignments (./staffing.ts definition). */
+export function activeShiftAssignmentsWhere(shiftId: string) {
+  return {
+    shiftId,
+    status: { in: [...ACTIVE_STAFFING_STATUSES] },
+    responseStatus: { in: [...ACTIVE_STAFFING_RESPONSES] },
+  } satisfies Prisma.AssignmentWhereInput;
+}
+
+export function loadShift(tx: Pick<Prisma.TransactionClient, "shift">, id: string) {
+  return tx.shift.findUnique({ where: { id }, select: SHIFT_SELECT });
+}
+
+export function loadActiveShiftAssignments(tx: Pick<Prisma.TransactionClient, "assignment">, shiftId: string) {
+  return tx.assignment.findMany({
+    where: activeShiftAssignmentsWhere(shiftId),
+    select: { id: true, assigneeId: true, status: true, dutySpecialization: true },
+    orderBy: { id: "asc" },
+  });
+}
+
+/**
+ * Which of the given duties are referenced by ANY assignment of the shift -
+ * including completed, declined and CANCELLED history (no status filter).
+ */
+export async function loadReferencedDuties(tx: Pick<Prisma.TransactionClient, "assignment">, shiftId: string, specializations: readonly string[]): Promise<string[]> {
+  if (specializations.length === 0) return [];
+  const rows = await tx.assignment.findMany({
+    where: { shiftId, dutySpecialization: { in: [...specializations] } },
+    select: { dutySpecialization: true },
+    distinct: ["dutySpecialization"],
+  });
+  return rows.map((row) => row.dutySpecialization as string).sort();
+}
+
+/**
+ * Non-cancelled assignments whose travel-cover links would become invalid if
+ * the shift's kind changed to or from TRANSPORT (§9.3):
+ *  - leaving TRANSPORT: links (from anywhere) that point at this shift's rows;
+ *  - becoming TRANSPORT: links carried by this shift's own rows.
+ */
+export function countDependentCoverLinks(
+  tx: Pick<Prisma.TransactionClient, "assignment">,
+  shiftId: string,
+  change: "LEAVING_TRANSPORT" | "BECOMING_TRANSPORT",
+): Promise<number> {
+  const where: Prisma.AssignmentWhereInput =
+    change === "LEAVING_TRANSPORT"
+      ? { status: { not: "CANCELLED" }, OR: [{ travelBeforeCover: { is: { shiftId } } }, { travelAfterCover: { is: { shiftId } } }] }
+      : { shiftId, status: { not: "CANCELLED" }, OR: [{ travelBeforeCoveredById: { not: null } }, { travelAfterCoveredById: { not: null } }] };
+  return tx.assignment.count({ where });
+}
 
 // ---------------------------------------------------------------------------
 // Pure mappers

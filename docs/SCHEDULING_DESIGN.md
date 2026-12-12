@@ -703,15 +703,17 @@ with a structured body. Transactions stay short; audit writes stay in the same t
 |---|---|---|---|---|
 | Legacy create (existing) | — | actor + assignee `FOR SHARE` | insert | audit |
 | Scheduled create / multi-create | `NO KEY UPDATE` | actor + all assignees `NO KEY UPDATE` | insert | overrides, audit |
-| Shift update (times, requirements, kind) | `NO KEY UPDATE` | actor + assignees of the shift `NO KEY UPDATE` | all shift rows `FOR UPDATE` | audit |
-| Shift cancel | `NO KEY UPDATE` | — | all shift rows `FOR UPDATE` | audit |
+| Shift create (**Stage 3.2**) | new row | actor `FOR SHARE` | — | requirements, audit |
+| Shift edit of text or complexity; long-duration acknowledgement (**3.2**) | `NO KEY UPDATE` | actor `FOR SHARE` | — | audit |
+| Shift update: requirements, headcount, kind (**3.2**); times (3.9) | `NO KEY UPDATE` | actor + assignees of the **active** rows `NO KEY UPDATE` | **active** shift rows `FOR UPDATE` (§23.16) | audit |
+| Shift cancel (**3.2**) | `NO KEY UPDATE` | actor `FOR SHARE` | **active** shift rows `FOR UPDATE` | audit |
 | Accept / decline / withdraw | `FOR SHARE` | assignee (+ actor) `NO KEY UPDATE` | `FOR UPDATE` | override check, audit |
 | Progress update (incl. manager-complete, correction), scheduled | — | — | `FOR UPDATE` | audit |
 | Legacy status change incl. reopen DONE → open (`PATCH /api/assignments/[id]`, **implemented in Stage 3.0**) | — | assignee + actor `FOR SHARE` in **one statement, ascending id** (single row when equal); actor re-checked active with an unchanged role; assignee must be active to reopen (N4) | `FOR UPDATE` | audit |
 | Reassignment | `NO KEY UPDATE` (scheduled) | actor, old and new assignee `NO KEY UPDATE` | old row `FOR UPDATE`, insert new | audit |
 | Assignment cancel | `FOR SHARE` (scheduled) | — | `FOR UPDATE` | audit |
 | Team Lead change | `NO KEY UPDATE` | — | old + new lead `FOR UPDATE` (ascending); clear old first | audit |
-| Travel cover link | — | assignee `NO KEY UPDATE` | both rows `FOR UPDATE` | audit |
+| Travel cover link | `FOR SHARE` on every involved shift (one statement, §23.16) | assignee `NO KEY UPDATE` | both rows `FOR UPDATE` | audit |
 | Employee deactivation (existing + blocker check) | — | active managers + target + actor `FOR UPDATE` (existing) | read only | audit |
 | Profile update (existing) | — | target + actor `FOR UPDATE` (existing) | — | audit |
 | Unavailability create / update / delete | — | owner + actor `NO KEY UPDATE` | — | row `FOR UPDATE`, audit |
@@ -1568,3 +1570,74 @@ No private cancellation note and no new database column are introduced; that wou
 
 **Confidential cancellation notes** have no column today. If managers need a private note separate from the
 employee-visible reason, that needs a schema change and a separate approval.
+
+### 23.16 Stage 3.2 status: shift management and staffing requirements (offline and database verified)
+
+**Approved decisions (2026-12-12).**
+- Shift times cannot be edited until Stage 3.9. A wrong time is fixed by cancelling and creating again.
+- A shift longer than 24 hours needs an acknowledgement bound to its exact interval. Stage 3.5 must refuse
+  assignments on an unacknowledged one.
+- **At most 200 people per shift** (not per event). Stage 3.2 applies it to `headcount`, each quantity and the sum of
+  quantities.
+- **Active assignment** = scheduled, progress TODO or IN_PROGRESS **and** response PENDING or ACCEPTED. A headcount
+  or a required quantity cannot be lowered below the active count. Completed, declined and cancelled rows are
+  history: they are not counted and never changed.
+- A requirement that **any** assignment refers to, cancelled ones included, cannot be removed or renamed.
+- A shift's kind cannot change to or from TRANSPORT while travel-cover links of non-cancelled assignments depend
+  on it.
+- `cancelReason` of a shift cancellation is copied to each cancelled assignment and is employee-visible (§23.15).
+- The Telegram bot is to be fully interactive. Its authentication and webhook design still need team approval;
+  Stage 3.2 adds nothing for it, but the shift services take only an actor `{id, role}` and parsed input.
+
+**Endpoints** (manager only): `GET/POST /api/shifts`, `GET/PATCH /api/shifts/[id]`,
+`PUT /api/shifts/[id]/requirements`, `POST /api/shifts/[id]/cancel`, `POST /api/shifts/[id]/long-duration-ack`.
+Every change to an existing shift sends `expectedVersion`.
+
+**Locking.** The §15 table is updated. Two refinements of the earlier design:
+- Only **active** rows are locked. History therefore cannot exhaust the 500-id limit of one lock statement.
+- A shift cancel locks the actor: `cancelledById` and the audit records refer to that row.
+
+**Foreign-key locking assumptions.** Each was confirmed on the personal database (2026-12-12) by
+`scripts/verify-shifts-db.mjs`, section F.
+
+| # | Assumption | Test |
+|---|---|---|
+| F1 | Updating a shift or assignment row **once**, without changing `createdById` or `assigneeId`, takes no lock on the creator or assignee | F1 |
+| F2 | Setting `cancelledById` / `longDurationAckById` locks the actor's `User` row | F2 |
+| F3 | Inserting audit rows (one or many) locks the actor's `User` row | F3 |
+| F4 | A **second** update of a row in the same transaction re-checks its foreign keys, locking the creator. Services therefore write each row once | F4 |
+
+**Obligations for later stages** (the Stage 3.2 lock sets depend on them):
+- **Every write that can make an assignment active** must lock its shift: creation and reassignment
+  (`NO KEY UPDATE`), responses (`FOR SHARE`). Scheduled DONE work is never reopened (`canTransitionProgress`); if that
+  ever changes, the writer must lock the shift too.
+- **Stage 3.5:** enforce the 200 limit on active assignments under the shift lock, **also when `headcount` is
+  null**, and refuse assignments on an unacknowledged shift longer than 24 hours.
+- **Stage 3.6:** travel-cover link writes lock the involved shifts `FOR SHARE` first (kind changes rely on it).
+- **Stage 3.7:** the scheduled progress endpoint locks the assignment row and applies `canTransitionProgress` to the
+  values read under that lock, so a cancelled assignment can never become DONE. Migration 002's
+  `Assignment_cancellation_chk` also rejects such a write.
+
+**Audit.** `shift.create`, `shift.update`, `shift.cancel`, one `assignment.cancel` per cancelled row, and
+`shift.long_duration_ack`. The rows of a cancellation are inserted in one statement (`recordAuditMany`), so 200
+assignments do not need 200 round trips inside the transaction.
+
+**Known discrepancy with the Telegram bot contract draft (recorded 2026-12-12).** The implemented shift cancel
+endpoint takes `{ "cancelReason", "expectedVersion" }` and refuses unknown fields. The draft
+(`docs/TELEGRAM_BOT_API_CONTRACT_DRAFT.md`, cancellation example) shows the planned request field as `reason`. A client
+built from the draft would get 400 `VALIDATION_FAILED`. The draft is to be corrected in its next approved revision;
+it was not changed here. The single-assignment cancel endpoint is not built yet (Stage 3.5) and should use the same
+field name, `cancelReason`.
+
+**Verification (2026-12-12).**
+- **Offline:** `verify:shifts` 215/215 and all earlier offline suites; tsc, lint and build.
+- **Personal database:** `db:shifts:verify` 83/83, including HTTP. Assumptions F1-F4 were confirmed. Seven races ran 20
+  rounds each, 10 in each order, with PostgreSQL showing the second transaction blocked in every round. No
+  deadlock, timeout, 5xx or retry.
+- **Size:** cancelling 200 active assignments took 3.5 s in the service transaction (800 rows on the shift) and
+  3.7 s over HTTP, against a 20 s limit. With 802 rows, only the 100 active ones were locked.
+- **Atomicity:** an injected failure before COMMIT, and one at the audit insert, both left no change.
+- **Afterwards:** all nine tables identical to the baseline; schema 190/190, security 102/102.
+- **First run:** stopped part way on a scoping mistake in the test script (not in application code); the script was
+  fixed and the whole suite run again.
+- **Not measured:** behaviour under many concurrent users, and the shared database (not migrated).

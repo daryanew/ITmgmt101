@@ -14,7 +14,7 @@
 //    User lock statement (Stage 3.0 deadlock finding, §15). This is asserted
 //    before writing.
 
-import { recordAudit, type AuthenticatedUser } from "@/lib/auth/authorize";
+import { recordAudit, recordAuditMany, type AuthenticatedUser } from "@/lib/auth/authorize";
 import { type ErrorDetails, isStructuredDetails } from "./errors";
 import type { LockSession } from "./locks";
 
@@ -98,4 +98,24 @@ export async function recordSchedulingAudit(
     entityId: entry.entityId,
     metadata: entry.metadata as Record<string, string | number | boolean | null | Array<string | number | boolean | null>> | undefined,
   });
+}
+
+/** Several scheduling audit records in one insert, with the same rules as recordSchedulingAudit. */
+export async function recordSchedulingAudits(
+  locks: LockSession,
+  actor: Pick<AuthenticatedUser, "id">,
+  entries: readonly SchedulingAuditEntry[],
+): Promise<void> {
+  for (const entry of entries) validateSchedulingAuditEntry(entry);
+  locks.assertUsersLocked([actor.id], "audit batch");
+  await recordAuditMany(
+    locks.tx as unknown as Parameters<typeof recordAuditMany>[0],
+    actor,
+    entries.map((entry) => ({
+      action: entry.action,
+      entityType: entry.entityType,
+      entityId: entry.entityId,
+      metadata: entry.metadata as Record<string, string | number | boolean | null | Array<string | number | boolean | null>> | undefined,
+    })),
+  );
 }

@@ -35,6 +35,9 @@ const STUBS = {
     }
     export async function recordAudit(client, actor, entry) {
       globalThis.__audits.push({ client, actorId: actor.id, ...entry });
+    }
+    export async function recordAuditMany(client, actor, entries) {
+      for (const entry of entries) globalThis.__audits.push({ client, actorId: actor.id, ...entry });
     }`,
   "next/server": `export const NextResponse = { json(body, init) { return { body, init }; } };`,
 };

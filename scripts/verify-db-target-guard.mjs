@@ -191,6 +191,26 @@ check("lock test refuses the shared database", runLockCli(["--expect-ref", TRUST
   check("lock test output contains no password or URL", !r.out.includes(PASSWORD) && !r.out.includes("postgresql://"));
 }
 
+// ---- Stage 3.2 shift database script: refusals and dry run (never connects) ----
+function runShiftCli(args, env) {
+  const r = spawnSync(process.execPath, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", path.join(ROOT, "scripts", "verify-shifts-db.mjs"), ...args], {
+    cwd: ROOT,
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env },
+    encoding: "utf8",
+  });
+  return { status: r.status, out: `${r.stdout}${r.stderr}` };
+}
+check("shift test refuses without --allow-writes", runShiftCli(["--expect-ref", TRUSTED, "--dry-run"], syntheticEnv).status === 2);
+check("shift test refuses without --expect-ref", runShiftCli(["--allow-writes", "--dry-run"], syntheticEnv).status === 2);
+check("shift test refuses the shared database", runShiftCli(["--expect-ref", TRUSTED, "--allow-writes", "--dry-run"],
+  { ...syntheticEnv, DIRECT_URL: session(SHARED, "ap-northeast-2") }).status === 2);
+check("shift test refuses a non-loopback --url", runShiftCli(["--expect-ref", TRUSTED, "--allow-writes", "--url", "https://example.com", "--dry-run"], syntheticEnv).status === 2);
+{
+  const r = runShiftCli(["--expect-ref", TRUSTED, "--allow-writes", "--dry-run"], syntheticEnv);
+  check("shift test dry run passes the guard without opening a connection", r.status === 0 && r.out.includes("no connection opened"), r.out);
+  check("shift test output contains no password or URL", !r.out.includes(PASSWORD) && !r.out.includes("postgresql://"));
+}
+
 // ---- backup helpers ----
 check("backup refuses an output folder inside the repository", checkOutDir(path.join(ROOT, "backups"))?.includes("outside the repository"));
 check("backup refuses a relative output folder", checkOutDir("backups")?.includes("absolute"));

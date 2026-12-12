@@ -9,7 +9,16 @@
 
 import { NextResponse } from "next/server";
 import { authorizationErrorResponse } from "@/lib/auth/authorize";
-import { schedulingErrorBody } from "./errors";
+import { SchedulingError, schedulingErrorBody } from "./errors";
+
+/** Parsed JSON body; invalid JSON becomes a 400 VALIDATION_FAILED. */
+export async function readJsonBody(request: Request): Promise<unknown> {
+  try {
+    return await request.json();
+  } catch {
+    throw new SchedulingError("VALIDATION_FAILED", "Request body must be valid JSON.");
+  }
+}
 
 /** Authorization errors (401/403/404) and scheduling business errors as JSON; null for anything else. */
 export function schedulingErrorResponse(error: unknown): NextResponse | null {

@@ -17,6 +17,8 @@
 // Never exposed to workers: other workers' reasons/comments/notes/workload,
 // manager notes, override reasons, phone numbers, Telegram ids.
 
+import { isLongDuration } from "./effective-time";
+
 const iso = (value: Date | null | undefined): string | null => (value ? value.toISOString() : null);
 
 // ---------------------------------------------------------------------------
@@ -37,11 +39,15 @@ export type ShiftSource = {
   cancelledAt: Date | null;
   cancelReason: string | null;
   requirements?: ReadonlyArray<{ specialization: string; quantity: number }>;
+  longDurationAckReason?: string | null;
+  longDurationAckAt?: Date | null;
+  longDurationAckStartsAt?: Date | null;
+  longDurationAckEndsAt?: Date | null;
 };
 
 export const MANAGER_SHIFT_KEYS = [
   "id", "title", "locationLabel", "kind", "status", "startsAt", "endsAt", "complexity",
-  "headcount", "notes", "version", "cancelledAt", "cancelReason", "requirements",
+  "headcount", "notes", "version", "cancelledAt", "cancelReason", "requirements", "longDuration",
 ] as const;
 export const EMPLOYEE_SHIFT_KEYS = ["id", "title", "locationLabel", "kind", "status", "startsAt", "endsAt", "complexity"] as const;
 
@@ -61,6 +67,27 @@ export function toManagerShiftDto(shift: ShiftSource) {
     cancelledAt: iso(shift.cancelledAt),
     cancelReason: shift.cancelReason,
     requirements: (shift.requirements ?? []).map((r) => ({ specialization: r.specialization, quantity: r.quantity })),
+    longDuration: toLongDurationDto(shift),
+  };
+}
+
+/** D8: an acknowledgement counts only for the exact interval it was given for. */
+export function isLongDurationAcknowledged(shift: ShiftSource): boolean {
+  return (
+    Boolean(shift.longDurationAckAt) &&
+    shift.longDurationAckStartsAt?.getTime() === shift.startsAt.getTime() &&
+    shift.longDurationAckEndsAt?.getTime() === shift.endsAt.getTime()
+  );
+}
+
+/** Manager only. Null for shifts of 24 hours or less. */
+function toLongDurationDto(shift: ShiftSource) {
+  if (!isLongDuration({ start: shift.startsAt.getTime(), end: shift.endsAt.getTime() })) return null;
+  const acknowledged = isLongDurationAcknowledged(shift);
+  return {
+    acknowledged,
+    reason: acknowledged ? (shift.longDurationAckReason ?? null) : null,
+    acknowledgedAt: acknowledged ? iso(shift.longDurationAckAt) : null,
   };
 }
 

@@ -398,3 +398,30 @@ the test or production code, and ask for approval before changing production cod
 
 **Result of the 2026-12-12 run:** 31/31 (second run; the first was 30/31, see design §23.14). Database identical
 to the baseline, no synthetic rows.
+
+### 10.7 Stage 3.2 shift database test (`db:shifts:verify`)
+
+**What it does.** Runs the real shift services against the personal database: foreign-key locking assumptions,
+cancel versus progress to DONE in both orders, seven concurrency races, a 200-assignment cancellation with history
+and, with `--url`, the HTTP endpoints. It **writes** (synthetic managers and workers only, with their own
+sessions), so every run needs explicit approval.
+
+**Before the run:**
+1. Personal database only (`kvfultpnrzixxllsxbwl`).
+2. `npm.cmd run verify:db-target-guard` passes.
+3. Check the target without connecting:
+   `npm.cmd run db:shifts:verify -- --expect-ref kvfultpnrzixxllsxbwl --allow-writes --dry-run`
+4. No other database tests at the same time (row counts are compared).
+5. For the HTTP section, start `npm.cmd run dev:local` on the same database.
+
+**Run:**
+`npm.cmd run db:shifts:verify -- --expect-ref kvfultpnrzixxllsxbwl --allow-writes --url http://127.0.0.1:3000`
+
+**Note:** the deactivation races call the real deactivation service, which briefly row-locks all active managers,
+demo ones included. No existing account or session is changed.
+
+**Afterwards:** run `db:scheduling:verify` (190) and `db:verify-security` (102). If the process was killed, look for
+users with `telegramId` starting `dev-itest-shifts-`.
+
+**Result of 2026-12-12:** 83/83 with HTTP; database identical to the baseline (details in design §23.16). Any
+`ERROR:` line or failed check means the run did not pass, whatever the other counts say.

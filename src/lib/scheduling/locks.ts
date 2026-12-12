@@ -42,6 +42,9 @@ export const LOCK_MODES = {
 } as const satisfies Record<LockTable, readonly string[]>;
 export type LockMode<T extends LockTable> = (typeof LOCK_MODES)[T][number];
 
+/** Named modes, so services never spell out lock clauses themselves. */
+export const LOCK = { share: "FOR SHARE", noKeyUpdate: "FOR NO KEY UPDATE", update: "FOR UPDATE" } as const;
+
 /** Columns returned for each locked row (facts needed for revalidation; no sensitive text). */
 const LOCK_COLUMNS: Record<LockTable, string> = {
   Shift: `id, status::text AS status, kind::text AS kind, "startsAt", "endsAt", version`,
