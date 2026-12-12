@@ -34,11 +34,11 @@ export type ScheduleFilters = { from: Date | null; to: Date | null; cursor: stri
 
 const TERM_FIELDS = ["dutySpecialization", "isTeamLead", "startOffsetMinutes", "endOffsetMinutes", "travelBeforeMinutes", "travelAfterMinutes"] as const;
 
-function invalid(field: string, message: string): never {
+export function invalid(field: string, message: string): never {
   throw new SchedulingError("VALIDATION_FAILED", message, { fields: [field] });
 }
 
-function asObject(body: unknown, allowed: readonly string[]): Record<string, unknown> {
+export function asObject(body: unknown, allowed: readonly string[]): Record<string, unknown> {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     throw new SchedulingError("VALIDATION_FAILED", "Request body must be a JSON object.");
   }
@@ -118,7 +118,7 @@ function reason(value: unknown): string {
   return text;
 }
 
-function version(value: unknown): number {
+export function version(value: unknown): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_VERSION) {
     invalid("expectedVersion", "expectedVersion is required: send the version you last saw.");
   }

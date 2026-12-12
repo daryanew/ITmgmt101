@@ -23,6 +23,7 @@ import { detectConflicts, type SchedulingWarning } from "./conflicts";
 import { isLongDurationAcknowledged, toCrewDto, toManagerAssignmentDto, toOwnAssignmentDto, type AssignmentSource } from "./dto";
 import { isLongDuration, plannedFromShift, validateSchedule } from "./effective-time";
 import { SchedulingError } from "./errors";
+import { evaluateAssignment } from "./evaluation";
 import { LOCK, type LockSession } from "./locks";
 import { CREW_SELECT, loadActiveShiftAssignments, loadAssigneeFacts, loadShift } from "./repository";
 import { ACTIVE_STAFFING_RESPONSES, MAX_SHIFT_PEOPLE } from "./staffing";
@@ -38,7 +39,7 @@ const forbidden = () => new SchedulingError("FORBIDDEN", "You do not have permis
 const assignmentNotFound = () => new SchedulingError("NOT_FOUND", "Assignment not found.");
 const shiftNotFound = () => new SchedulingError("NOT_FOUND", "Shift not found.");
 
-const MANAGER_SELECT = {
+export const MANAGER_SELECT = {
   id: true,
   shiftId: true,
   assigneeId: true,
@@ -73,7 +74,7 @@ function assertManager(actor: AssignmentActor): void {
 }
 
 /** Locks actor and employees in ONE statement and revalidates the actor under it. */
-async function lockPeople(locks: LockSession, actor: AssignmentActor, employeeIds: readonly string[], mode: typeof LOCK.share | typeof LOCK.noKeyUpdate) {
+export async function lockPeople(locks: LockSession, actor: AssignmentActor, employeeIds: readonly string[], mode: typeof LOCK.share | typeof LOCK.noKeyUpdate) {
   const users = await locks.users([actor.id, ...employeeIds], mode);
   const current = users.byId.get(actor.id);
   if (!current || !current.isActive || current.role !== actor.role) throw forbidden();
@@ -372,12 +373,24 @@ export async function reassignAssignment(actor: AssignmentActor, assignmentId: s
 // Employee-facing reads
 
 /** Explicit columns: no override reason, no shift notes, no one else's data. */
-const OWN_SELECT = {
+export const OWN_SELECT = {
   ...MANAGER_SELECT,
   assignee: false,
-  overrides: { select: { warningType: true } },
+  overrides: { select: { id: true, warningType: true } },
   shift: { select: { id: true, title: true, locationLabel: true, kind: true, status: true, startsAt: true, endsAt: true, complexity: true } },
 } satisfies Prisma.AssignmentSelect;
+
+/**
+ * The employee's view of one of their rows. A warning counts as acknowledged
+ * (N8) only while the manager's decision still matches the live facts.
+ */
+export async function toOwnView(row: AssignmentSource) {
+  const recorded = row.overrides ?? [];
+  if (recorded.length === 0) return toOwnAssignmentDto(row);
+  const { evaluation } = await evaluateAssignment(prisma, row.id);
+  const valid = new Set(evaluation.covered.map((c) => c.overrideId));
+  return toOwnAssignmentDto({ ...row, overrides: recorded.filter((o) => valid.has(o.id)) });
+}
 
 /** The signed-in employee's scheduled assignments, cancelled and declined ones included. */
 export async function listOwnSchedule(actor: AssignmentActor, filters: ScheduleFilters) {
@@ -395,8 +408,10 @@ export async function listOwnSchedule(actor: AssignmentActor, filters: ScheduleF
     ...(filters.cursor ? { cursor: { id: filters.cursor }, skip: 1 } : {}),
   });
   const page = rows.slice(0, SCHEDULE_PAGE_SIZE);
+  const assignments = [];
+  for (const row of page) assignments.push(await toOwnView(row as unknown as AssignmentSource));
   return {
-    assignments: page.map((row) => toOwnAssignmentDto(row as unknown as AssignmentSource)),
+    assignments,
     nextCursor: rows.length > SCHEDULE_PAGE_SIZE ? page[page.length - 1].id : null,
   };
 }

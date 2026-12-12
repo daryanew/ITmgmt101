@@ -37,10 +37,12 @@ export const SCHEDULING_ERROR_CODES = [
   "ACCEPTANCE_GATED",
   "FACTS_CHANGED",
   "OVERRIDE_NOT_ALLOWED",
+  // 422 - a travel-cover link that the rules do not allow (§4.3)
+  "TRAVEL_COVER_INVALID",
 ] as const;
 export type SchedulingErrorCode = (typeof SCHEDULING_ERROR_CODES)[number];
 
-export type SchedulingErrorStatus = 400 | 403 | 404 | 409;
+export type SchedulingErrorStatus = 400 | 403 | 404 | 409 | 422;
 
 const DEFAULT_STATUS: Record<SchedulingErrorCode, SchedulingErrorStatus> = {
   VALIDATION_FAILED: 400,
@@ -65,6 +67,7 @@ const DEFAULT_STATUS: Record<SchedulingErrorCode, SchedulingErrorStatus> = {
   ACCEPTANCE_GATED: 409,
   FACTS_CHANGED: 409,
   OVERRIDE_NOT_ALLOWED: 409,
+  TRAVEL_COVER_INVALID: 422,
 };
 
 /** Structured detail values: ids, codes, numbers, booleans, null, or flat lists of them. No free text. */

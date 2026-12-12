@@ -244,7 +244,7 @@ for (const [label, first, second] of [
   check("errors: SchedulingError -> 409 with code and details", body?.status === 409 && body.body.code === "STALE_VERSION" && body.body.details.currentVersion === 4);
   check("errors: no details key when none", !("details" in schedulingErrorBody(new SchedulingError("NOT_FOUND", "x")).body));
   check("errors: default statuses", new SchedulingError("FORBIDDEN", "x").status === 403 && new SchedulingError("NOT_FOUND", "x").status === 404 && new SchedulingError("VALIDATION_FAILED", "x").status === 400 && new SchedulingError("ACCEPTANCE_GATED", "x").status === 409);
-  check("errors: every code has a default status", SCHEDULING_ERROR_CODES.every((code) => [400, 403, 404, 409].includes(new SchedulingError(code, "x").status)));
+  check("errors: every code has a default status", SCHEDULING_ERROR_CODES.every((code) => [400, 403, 404, 409, 422].includes(new SchedulingError(code, "x").status)));
   check("errors: free text in details is a programming error", await rejects(async () => new SchedulingError("INVALID_STATE", "x", { why: "the employee said no" })));
   check("errors: nested details refused", !isStructuredDetails({ a: { b: 1 } }) && !isStructuredDetails([1]) && !isStructuredDetails(null));
   check("errors: warning-type lists allowed", isStructuredDetails({ warningTypes: ["OVERLAP", "UNAVAILABLE"], count: 2, stale: false, relatedId: null }));
