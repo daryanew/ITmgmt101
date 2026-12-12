@@ -99,9 +99,12 @@ async function run({ tag, title, url, baseUrl, rounds }, body) {
         return await client.$transaction(async (tx) => {
           await tx.$executeRaw`SET LOCAL lock_timeout = '8s'`;
           if (current) current.pid = Number((await tx.$queryRaw`SELECT pg_backend_pid() AS pid`)[0].pid);
-          const result = await fn(current?.failAudit ? failingAudit(tx) : tx);
-          if (current?.gate) await current.gate();
-          return result;
+          try {
+            return await fn(current?.failAudit ? failingAudit(tx) : tx);
+          } finally {
+            // Also on a refusal: its locks are held until the rollback, so the overlap can be observed.
+            if (current?.gate) await current.gate();
+          }
         }, txOptions);
       } finally {
         if (current) current.txMs = Date.now() - startedAt;

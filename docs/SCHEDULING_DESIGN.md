@@ -1641,3 +1641,88 @@ field name, `cancelReason`.
 - **First run:** stopped part way on a scoping mistake in the test script (not in application code); the script was
   fixed and the whole suite run again.
 - **Not measured:** behaviour under many concurrent users, and the shared database (not migrated).
+
+### 23.17 Stage 3.3: deactivation protection (D9, N5)
+
+`setEmployeeActive` refuses to deactivate an employee with unresolved work: legacy TODO / IN_PROGRESS rows and
+scheduled PENDING / ACCEPTED rows with TODO / IN_PROGRESS, whatever their time (overdue included). DONE, DECLINED
+and CANCELLED never block. The check runs after the User `FOR UPDATE` lock, which every work-creating path
+conflicts with. Nothing is cancelled automatically.
+
+- Refusal: 409 `{ error, code: "DEACTIVATION_BLOCKED", details: { total, assignmentIds, categories } }` (at most
+  200 ids). Categories: `UNSCHEDULED_LEGACY`, `FUTURE`, `ONGOING`, `OVERDUE`.
+- `GET /api/employees/[userId]/deactivation-impact` (`employees.manage`) lists the same blockers with their title,
+  status and effective times.
+- Self-deactivation, last-manager protection, session revocation and audit are unchanged.
+- **Visible change:** open legacy tasks also block deactivation.
+
+### 23.18 Stage 3.4: unavailability
+
+`GET/POST /api/availability` (`?userId=` for another employee) and `PATCH/DELETE /api/availability/[id]`.
+
+- A worker manages only their own records; a manager manages anyone's. Another worker's record is reported as
+  404 on writes. Reason and note reach only the owner and managers; audit holds no free text.
+- Locks: owner and actor User `NO KEY UPDATE` (one statement), then the record `FOR UPDATE`.
+- `PATCH` and `DELETE` require `expectedUpdatedAt`; a concurrent change gives 409 `STALE_VERSION`.
+- Create and update return `overlappingAssignmentIds` (the owner's open assignments that the period overlaps).
+  Nothing is changed on those assignments.
+- **M1:** a record referenced by a manager override cannot be deleted (409 `UNAVAILABILITY_IN_USE`; the foreign
+  key is the last line). It can still be edited, which makes the override stale.
+
+### 23.19 Stage 3.5: scheduled assignments
+
+| Endpoint | Permission |
+|---|---|
+| `POST /api/shifts/[id]/assignments` — 1 to 200 people, all or nothing | `assignments.manage` |
+| `POST /api/assignments/[id]/cancel` — legacy and scheduled (U3) | `assignments.manage` |
+| `POST /api/assignments/[id]/reassign` — scheduled only | `assignments.manage` |
+| `GET /api/me/schedule` — `from`, `to`, `cursor` | `schedule.view_own` |
+| `GET /api/shifts/[id]/crew` — N3 fields only | managers, or an active member of that shift |
+
+- **Rules** (one shared function for create and reassign): planned shift; active WORKER; duty among the shift's
+  requirements; no second open row for the person; one Team Lead; at most 200 active people, also when
+  `headcount` is null; headcount respected; a shift over 24 hours must be acknowledged; valid offsets and travel.
+  Requirement quantities are staffing targets, not caps: only `headcount` and the 200 limit cap the number.
+- **Warnings** (U4) are returned and never block creation.
+- **Cancel:** `cancelReason` required. Scheduled rows need `expectedVersion`; legacy rows, which have no version
+  increments, need `expectedStatus`. DONE, DECLINED (scheduled) and CANCELLED rows are refused.
+- **Reassign:** an open row is cancelled (reason `reassigned` unless given), a DECLINED row stays; the new row
+  carries `replacesAssignmentId` and inherits duty, lead, offsets and travel unless overridden. A row is replaced
+  at most once; rows are never rewritten to another assignee.
+- **Reason visibility (§23.15):** the employee's own view and the legacy list include `cancelReason` for their own
+  cancelled rows. It never appears in the crew view or in other employees' data. There is no scheduling UI yet, so
+  the "the employee will read this" warning is an obligation for the future manager screens and bot.
+- **Lock sets (correction to §15):** cancel locks the shift `FOR SHARE` (scheduled), actor and assignee
+  `FOR SHARE` (one statement), then the row `FOR UPDATE`.
+
+**Still obligations for later stages:** those of §23.16 for 3.6 and 3.7. Override writes must lock the referenced
+unavailability row. Employees cannot accept or decline yet (3.7), so every new scheduled row stays PENDING.
+
+### 23.20 API contract differences to reconcile
+
+`docs/TELEGRAM_BOT_API_CONTRACT_DRAFT.md` was not changed. Compared with what is implemented:
+
+| Draft | Implemented |
+|---|---|
+| Cancel body `{ "reason", "expectedVersion" }` | `cancelReason`; legacy rows use `expectedStatus` instead of `expectedVersion` |
+| `PATCH`/`DELETE /api/availability`, identification undecided | `/api/availability/[id]`, body with `expectedUpdatedAt` |
+| Unavailability object without `updatedAt` | includes `updatedAt`; writes also return `overlappingAssignmentIds` |
+| Schedule query parameters undecided | `from`, `to`, `cursor`; response has `nextCursor` |
+| Create, cancel and reassign bodies not specified | as in §23.19; crew response `{ "crew": [...] }` matches |
+| Error codes | adds `UNAVAILABILITY_IN_USE`, and `DEACTIVATION_BLOCKED` on the employee status routes |
+
+### 23.21 Package 1 verification (Stages 3.3-3.5, 2026-12-12)
+
+- **Offline:** 14 suites, 1,976 checks; tsc, lint and production build.
+- **Personal database:** `db:shifts:verify` 83/83, `db:deactivation:verify` 28/28, `db:availability:verify` 35/35,
+  `db:scheduled-assignments:verify` 62/62, locks 31/31, schema 190/190, security 102/102, integrity 86/86.
+  Critical races ran 20 rounds, 10 in each order, with PostgreSQL showing the second transaction blocked in every
+  round. No deadlock, timeout, 5xx or retry. All nine tables identical to the baseline afterwards.
+- **Demo-login suites** (`verify-dev-auth` 60/60, `verify-employees` 245/245, `verify-assignments` 293/293 with
+  `--url`) ran against a disposable local PostgreSQL built from the migration files, from a temporary copy of the
+  code whose development-database guard also accepted that one local address. The repository guard is unchanged;
+  the copy and the cluster were deleted.
+- **Size:** a 200-person batch took 5.0 s in the service transaction against a 20 s limit.
+- **Changed expectations (D9):** `verify-assignments` and race R6 of `verify-shifts-db` no longer expect a person
+  with open work to be deactivated. Where N4 needs an inactive employee with open work (possible only for accounts
+  deactivated before D9), the test sets that state directly.

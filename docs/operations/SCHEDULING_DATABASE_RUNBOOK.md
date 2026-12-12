@@ -425,3 +425,17 @@ users with `telegramId` starting `dev-itest-shifts-`.
 
 **Result of 2026-12-12:** 83/83 with HTTP; database identical to the baseline (details in design §23.16). Any
 `ERROR:` line or failed check means the run did not pass, whatever the other counts say.
+
+### 10.8 Stages 3.3-3.5 database tests
+
+```powershell
+npm.cmd run db:deactivation:verify -- --expect-ref <ref> --allow-writes --url http://127.0.0.1:3000
+npm.cmd run db:availability:verify -- --expect-ref <ref> --allow-writes --url http://127.0.0.1:3000
+npm.cmd run db:scheduled-assignments:verify -- --expect-ref <ref> --allow-writes --url http://127.0.0.1:3000
+```
+
+- Personal development database only; `--rounds` (even, default 20) sets the race rounds.
+- Each suite creates its own synthetic users and sessions, removes them, and compares all nine tables and every
+  existing account with the state before the run. Run one suite at a time.
+- The older `--url` suites (`verify-employees`, `verify-assignments`, `verify-dev-auth`) sign in as demo users and
+  change them. Run them against a disposable local database, not against data you want to keep (§23.21).

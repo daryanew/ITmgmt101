@@ -237,6 +237,9 @@ if (baseUrl) {
     };
   }
   // Legacy summary semantics (§23.6 item 4): legacy rows only, CANCELLED not counted.
+  /** Marks a synthetic worker's open legacy tasks as done, so they can be deactivated again (D9). */
+  const completeOpenWork = (assigneeId) => prisma.assignment.updateMany({ where: { assigneeId, status: { in: ["TODO", "IN_PROGRESS"] } }, data: { status: "DONE" } });
+
   async function summaryFromDatabase(userId) {
     const groups = await prisma.assignment.groupBy({ by: ["status"], where: { assigneeId: userId, shiftId: null }, _count: { _all: true } });
     const summary = { TODO: 0, IN_PROGRESS: 0, DONE: 0, total: 0 };
@@ -352,6 +355,10 @@ if (baseUrl) {
     // Assignments survive deactivation.
     const y = await createAssignment({ title: `${titlePrefix} Y`, assigneeId: userA }, m2.cookie);
     check("create: manager-02 -> 201", y.status === 201, `status ${y.status}`);
+    // D9/N5: open work blocks deactivation. Once it is resolved, deactivation keeps the records.
+    const offBlocked = await send("POST", `/api/employees/${userA}/status`, { isActive: false }, m2.cookie);
+    check("status: open work blocks deactivation -> 409 DEACTIVATION_BLOCKED", offBlocked.status === 409 && offBlocked.json?.code === "DEACTIVATION_BLOCKED", `status ${offBlocked.status}`);
+    await completeOpenWork(userA);
     const yBefore = await prisma.assignment.findUnique({ where: { id: y.json?.assignment?.id } });
     const offA = await send("POST", `/api/employees/${userA}/status`, { isActive: false }, m2.cookie);
     check("status: /api/employees/[id]/status deactivates -> 200", offA.status === 200 && offA.json?.changed === true);
@@ -440,18 +447,20 @@ if (baseUrl) {
     const userC = regC.json?.employee?.id;
     check("race setup: worker C registered", regC.status === 201);
     for (let round = 1; round <= 5; round++) {
+      await completeOpenWork(userC);
       const [deactivate, create] = await Promise.all([
         send("PATCH", `/api/team/${userC}`, { isActive: false }, m1.cookie),
         createAssignment({ title: `${titlePrefix} race ${round}`, assigneeId: userC }, m2.cookie),
       ]);
-      // Either the creation was serialised before the deactivation (201, the
-      // assignment is kept) or after it (400). Never a server error, and never an
-      // assignment that disappears or a worker that stays active.
-      const consistent = deactivate.status === 200 && (create.status === 201 || create.status === 400);
-      check(`race ${round}: deactivation 200, creation 201 (before) or 400 (after)`, consistent, `deactivate ${deactivate.status}, create ${create.status}`);
+      // Either the creation was serialised first (201, so the open task now blocks
+      // the deactivation, D9) or the deactivation was (200, so the creation is
+      // refused). Never a server error and never an inactive worker with new work.
+      const createdFirst = create.status === 201 && deactivate.status === 409 && deactivate.json?.code === "DEACTIVATION_BLOCKED";
+      const deactivatedFirst = deactivate.status === 200 && create.status === 400;
+      check(`race ${round}: creation 201 then deactivation blocked, or deactivation 200 then creation 400`, createdFirst || deactivatedFirst, `deactivate ${deactivate.status}, create ${create.status}`);
       const stateC = await prisma.user.findUnique({ where: { id: userC }, select: { isActive: true } });
       const kept = create.status !== 201 || (await prisma.assignment.findUnique({ where: { id: create.json.assignment.id } }))?.assigneeId === userC;
-      check(`race ${round}: worker inactive afterwards and any created assignment kept`, stateC?.isActive === false && kept);
+      check(`race ${round}: worker active exactly when the creation won, and its assignment kept`, stateC?.isActive === createdFirst && kept);
       const back = await send("PATCH", `/api/team/${userC}`, { isActive: true }, m1.cookie);
       if (back.status !== 200) check(`race ${round}: reactivation`, false, `status ${back.status}`);
     }
@@ -488,6 +497,7 @@ if (baseUrl) {
     };
     for (let round = 1; round <= RACE_ROUNDS; round++) {
       // Two-way: manager-01 renames D while manager-02 deactivates D.
+      await completeOpenWork(userD);
       const [edit, off] = await race([
         () => send("PATCH", `/api/employees/${userD}`, { displayName: `Verify Worker D ${runTag} r${round}a` }, m1.cookie),
         () => send("PATCH", `/api/team/${userD}`, { isActive: false }, m2.cookie),
@@ -505,6 +515,7 @@ if (baseUrl) {
       if (on.status !== 200) check(`profile race ${round}: reactivation`, false, `status ${on.status}`);
 
       // Three-way: rename + deactivate + create an assignment for D at the same time.
+      await completeOpenWork(userD);
       const [edit3, off3, create3] = await race([
         () => send("PATCH", `/api/employees/${userD}`, { displayName: `Verify Worker D ${runTag} r${round}b` }, m1.cookie),
         () => send("POST", `/api/employees/${userD}/status`, { isActive: false }, m2.cookie),
@@ -515,7 +526,7 @@ if (baseUrl) {
       if (off3.status === 200) deactivations += 1;
       check(
         `profile race ${round} (edit + deactivate + create): no server error`,
-        edit3.status === 200 && off3.status === 200 && (create3.status === 201 || create3.status === 400),
+        edit3.status === 200 && ((off3.status === 200 && create3.status === 400) || (off3.status === 409 && off3.json?.code === "DEACTIVATION_BLOCKED" && create3.status === 201)),
         `edit ${edit3.status}, deactivate ${off3.status}, create ${create3.status}`,
       );
       const on3 = await send("PATCH", `/api/team/${userD}`, { isActive: true }, m2.cookie);
@@ -663,7 +674,10 @@ if (baseUrl) {
     const f1Id = f1.json?.assignment?.id;
     const f2Id = f2.json?.assignment?.id;
     check("N4 setup: F's assignment set DONE (200)", (await setAssignmentStatus(f1Id, { status: "DONE" }, m1.cookie)).status === 200);
-    check("N4 setup: F deactivated (200)", (await send("POST", `/api/employees/${userF}/status`, { isActive: false }, m2.cookie)).status === 200);
+    const offF = await send("POST", `/api/employees/${userF}/status`, { isActive: false }, m2.cookie);
+    check("N4 setup: the API refuses to deactivate F with open work (D9)", offF.status === 409 && offF.json?.code === "DEACTIVATION_BLOCKED", `status ${offF.status}`);
+    // Accounts deactivated before D9 can still hold open work: reproduce that state directly.
+    await prisma.user.update({ where: { id: userF }, data: { isActive: false } });
     const reopenTodo = await setAssignmentStatus(f1Id, { status: "TODO", expectedStatus: "DONE" }, m1.cookie);
     check("N4: manager reopen DONE -> TODO for inactive F -> 409 ASSIGNEE_INACTIVE", reopenTodo.status === 409 && reopenTodo.json?.code === "ASSIGNEE_INACTIVE", `status ${reopenTodo.status} ${reopenTodo.json?.code}`);
     const reopenProgress = await setAssignmentStatus(f1Id, { status: "IN_PROGRESS" }, m2.cookie);
@@ -722,11 +736,10 @@ if (baseUrl) {
       const finalG1 = (await prisma.assignment.findUnique({ where: { id: g1Id } }))?.status;
       const stateG = await prisma.user.findUnique({ where: { id: userG }, select: { isActive: true } });
       const consistent =
-        off.status === 200 &&
-        stateG?.isActive === false &&
-        ((reopen.status === 200 && finalG1 === "TODO") || (reopen.status === 409 && reopen.json?.code === "ASSIGNEE_INACTIVE" && finalG1 === "DONE"));
+        (reopen.status === 200 && finalG1 === "TODO" && off.status === 409 && off.json?.code === "DEACTIVATION_BLOCKED" && stateG?.isActive === true) ||
+        (off.status === 200 && stateG?.isActive === false && reopen.status === 409 && reopen.json?.code === "ASSIGNEE_INACTIVE" && finalG1 === "DONE");
       if (reopen.status === 200) reopenWins += 1;
-      check(`N4 race ${round}: deactivation 200; reopen 200 (before) or 409 ASSIGNEE_INACTIVE (after); state consistent`, consistent, `reopen ${reopen.status} ${reopen.json?.code ?? ""}, deactivate ${off.status}, final ${finalG1}`);
+      check(`N4 race ${round}: reopen 200 then deactivation blocked, or deactivation 200 then reopen 409; state consistent`, consistent, `reopen ${reopen.status} ${reopen.json?.code ?? ""}, deactivate ${off.status}, final ${finalG1}`);
       const back = await send("PATCH", `/api/team/${userG}`, { isActive: true }, m2.cookie);
       if (back.status !== 200) check(`N4 race ${round}: reactivation`, false, `status ${back.status}`);
     }

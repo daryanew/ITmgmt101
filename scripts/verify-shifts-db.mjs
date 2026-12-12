@@ -92,9 +92,12 @@ async function run(url, baseUrl) {
         return await client.$transaction(async (tx) => {
           await tx.$executeRaw`SET LOCAL lock_timeout = '8s'`;
           if (current) current.pid = Number((await tx.$queryRaw`SELECT pg_backend_pid() AS pid`)[0].pid);
-          const result = await fn(current?.failAudit ? failingAudit(tx) : tx);
-          if (current?.gate) await current.gate();
-          return result;
+          try {
+            return await fn(current?.failAudit ? failingAudit(tx) : tx);
+          } finally {
+            // Also on a refusal: its locks are held until the rollback, so the overlap can be observed.
+            if (current?.gate) await current.gate();
+          }
         }, txOptions);
       } finally {
         if (current) current.txMs = Date.now() - startedAt;
@@ -491,14 +494,18 @@ async function run(url, baseUrl) {
         },
       };
     });
-    await race("R6 requirements(A) vs deactivation of an assignee(B)", { AB: ["ok", "ok"], BA: ["ok", "ok"] }, async () => {
+    // D9/N5 (Stage 3.3): an assignee with open work cannot be deactivated, in either order.
+    await race("R6 requirements(A) vs deactivation of an assignee(B)", { AB: ["ok", "DEACTIVATION_BLOCKED"], BA: ["ok", "DEACTIVATION_BLOCKED"] }, async () => {
       await admin.user.update({ where: { id: W3 }, data: { isActive: true } });
       const shift = await newShift();
       await addRow(shift, W3, "PENDING", { dutySpecialization: SOUND });
       return {
         a: () => service.setShiftRequirements(M1, shift.id, { expectedVersion: 0, requirements: [{ specialization: SOUND, quantity: 2 }] }),
         b: () => setEmployeeActive(M2, W3, false),
-        verify: async () => quantities(await shiftOf(shift.id)) === `${SOUND}=2` && (await admin.user.findUnique({ where: { id: W3 } })).isActive === false,
+        verify: async () =>
+          quantities(await shiftOf(shift.id)) === `${SOUND}=2` &&
+          (await admin.user.findUnique({ where: { id: W3 } })).isActive === true &&
+          (await admin.assignment.count({ where: { shiftId: shift.id, assigneeId: W3, status: "TODO" } })) === 1,
       };
     });
     await race("R7 cancel(A) vs deactivation of the acting manager(B)", { AB: ["ok", "ok"], BA: ["FORBIDDEN", "ok"] }, async () => {
