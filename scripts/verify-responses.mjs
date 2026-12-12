@@ -181,7 +181,7 @@ const readers = readdirSync("src", { recursive: true })
   .filter((file) => /auditEvent\s*\.\s*(find|count|aggregate|groupBy)|FROM\s+"AuditEvent"|auditEvents\s*:/i.test(readFileSync(`src/${file}`, "utf8")));
 check("audit: only the read views read audit records", readers.map((f) => f.replaceAll("\\", "/")).join() === "lib/scheduling/view-service.ts", readers.join(", "));
 const viewSource = readFileSync("src/lib/scheduling/view-service.ts", "utf8");
-check("audit: the history view needs audit.view", /function getAssignmentHistory\b[\s\S]{0,200}requirePermission\(actor, "audit\.view"\)/.test(viewSource));
+check("audit: the history view needs audit.view", /function getAssignmentHistory\b[\s\S]{0,200}assertPermission\(actor, "audit\.view"\)/.test(viewSource));
 check("audit: free-text reason allowed for N9 and N11", !(await code(entry("assignment.manager_complete", { reason: "free text here" }))) && !(await code(entry("assignment.progress_correction", { reason: "free text here" }))));
 check("audit: free text refused elsewhere", (await code(entry("availability.create", { reason: "free text here" }))) === "FREE_TEXT_METADATA" && (await code(entry("assignment.status_change", { from: "free text here" }))) === "FREE_TEXT_METADATA");
 
