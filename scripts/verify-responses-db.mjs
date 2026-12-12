@@ -18,7 +18,7 @@ await runDbSuite({ tag: "respond", title: "response and progress" }, async (h) =
   const availabilityInput = await h.load("lib/scheduling/availability-validation.ts");
   const shifts = await h.load("lib/scheduling/shift-service.ts");
   const shiftInput = await h.load("lib/scheduling/shift-validation.ts");
-  const { setEmployeeActive } = await h.load("lib/employees/service.ts");
+  const { setEmployeeActive, updateEmployeeProfile } = await h.load("lib/employees/service.ts");
   const legacy = await h.load("lib/assignments/service.ts");
 
   const u = await h.createUsers([["m1", "MANAGER"], ["m2", "MANAGER"], ["w1", "WORKER"], ["w2", "WORKER"], ["w3", "WORKER"]]);
@@ -166,14 +166,27 @@ await runDbSuite({ tag: "respond", title: "response and progress" }, async (h) =
     };
   });
 
-  await h.race("profile edit's User lock vs accept", { AB: ["ok", "ok"], BA: ["ok", "ok"] }, async () => {
+  // The real profile edit: it locks the employee and the acting manager FOR UPDATE.
+  let edit = 0;
+  await h.race("profile edit vs accept", { AB: ["ok", "ok"], BA: ["ok", "ok"] }, async () => {
     const s = await pending(w2);
+    edit += 1;
+    const displayName = `Test respond w2 edit ${edit}`;
+    const specializations = [edit % 2 ? "SOUND_ENGINEERING" : "LIGHTING_ENGINEERING"];
+    const audits = () => admin.auditEvent.count({ where: { action: "employee.profile.update", entityId: w2.id } });
+    const before = await audits();
     return {
       a: () => accept(w2, s.row.id),
-      b: () => h.db("$transaction")(async (tx) => {
-        await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${w2.id} FOR UPDATE`;
-      }, { maxWait: 10_000, timeout: 20_000 }),
-      verify: async () => (await rowOf(s.row.id)).responseStatus === "ACCEPTED",
+      b: () => updateEmployeeProfile(m2, w2.id, { displayName, specializations }),
+      verify: async () => {
+        const user = await admin.user.findUnique({ where: { id: w2.id }, include: { employeeProfile: true } });
+        return (
+          (await rowOf(s.row.id)).responseStatus === "ACCEPTED" &&
+          user.displayName === displayName &&
+          user.employeeProfile.specializations.join() === specializations.join() &&
+          (await audits()) === before + 1
+        );
+      },
     };
   });
 

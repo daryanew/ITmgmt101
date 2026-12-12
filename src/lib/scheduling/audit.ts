@@ -6,9 +6,9 @@
 //
 // Additional rules for scheduling:
 //  - Only the approved action names (§14) can be written.
-//  - Metadata holds codes, ids, numbers, booleans and ISO timestamps only -
-//    never free text (reasons, comments, notes stay in their own columns and
-//    out of the audit log). Per-action key allowlists keep the shape stable.
+//  - Every action lists its keys, and every key the values it may hold: a code
+//    set, an id, a count, a flag or an ISO timestamp. Free text (reasons,
+//    comments, notes) stays in its own column and out of the audit log.
 //  - ONE approved exception (2026-12-12): the mandatory reason for completing
 //    never-started work (N9, managers) and for resetting work (N11, assignee
 //    or manager) has no column of its own, so `reason` of exactly those two
@@ -19,30 +19,77 @@
 //    before writing.
 
 import { recordAudit, recordAuditMany, type AuthenticatedUser } from "@/lib/auth/authorize";
+import { SPECIALIZATION_CODES } from "../employees/specializations";
 import { type ErrorDetails, isStructuredDetails } from "./errors";
 import type { LockSession } from "./locks";
+import {
+  DECLINE_REASONS,
+  RESPONSE_SOURCES,
+  RESPONSE_STATUSES,
+  SCHEDULING_PROGRESS_STATUSES,
+  SCHEDULING_WARNINGS,
+  SHIFT_KINDS,
+  SHIFT_STATUSES,
+  UNAVAILABILITY_REASONS,
+} from "./types";
 
-/** Approved scheduling audit actions and the metadata keys each may carry (§14). */
-export const SCHEDULING_AUDIT_ACTIONS = {
-  "shift.create": ["status", "kind", "startsAt", "endsAt", "headcount", "requirementCodes"],
-  "shift.update": ["fields", "version", "requirementCodes", "quantitiesBefore", "quantitiesAfter", "headcountBefore", "headcountAfter", "startsAtBefore", "endsAtBefore", "startsAtAfter", "endsAtAfter"],
-  "shift.cancel": ["cancelledAssignmentIds", "version"],
-  "shift.long_duration_ack": ["startsAt", "endsAt"],
-  "assignment.create": ["shiftId", "assigneeId", "dutySpecialization", "isTeamLead", "warningTypes"],
-  "assignment.respond": ["from", "to", "source", "reasonCode", "withdrawal", "lateWithdrawal", "lateAcceptance"],
-  "assignment.status_change": ["from", "to"],
-  "assignment.progress_correction": ["from", "to", "reason"],
-  "assignment.manager_complete": ["from", "to", "reason"],
-  "assignment.cancel": ["from", "shiftId", "viaShiftCancel"],
-  "assignment.reassign": ["replacedAssignmentId", "newAssignmentId", "fromAssigneeId", "toAssigneeId"],
-  "assignment.reschedule": ["shiftId", "effect", "previousResponse", "previousResponseSource", "previousRespondedAt", "previousRespondedById", "previousStartsAt", "previousEndsAt"],
-  "assignment.lead_change": ["shiftId", "previousLeadAssignmentId", "newLeadAssignmentId"],
-  "assignment.travel_cover": ["side", "coveredById", "previousCoveredById"],
-  "scheduling.override": ["warningType", "relatedId"],
-  "availability.create": ["userId", "reason", "startsAt", "endsAt"],
-  "availability.update": ["userId", "reason", "startsAt", "endsAt"],
-  "availability.delete": ["userId"],
-} as const satisfies Record<string, readonly string[]>;
+type Value = (value: unknown) => boolean;
+
+const oneOf =
+  (...codes: readonly (string | null)[]): Value =>
+  (value) =>
+    (codes as readonly unknown[]).includes(value);
+const listOf =
+  (item: Value): Value =>
+  (value) =>
+    Array.isArray(value) && value.length <= 200 && value.every(item);
+const orNull =
+  (item: Value): Value =>
+  (value) =>
+    value === null || item(value);
+
+const id: Value = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+const count: Value = (value) => Number.isInteger(value) && (value as number) >= 0;
+const flag: Value = (value) => typeof value === "boolean";
+const instant: Value = (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value);
+/** The one approved free text (N9, N11). */
+const reasonText: Value = (value) => typeof value === "string" && value.trim() !== "" && value.length <= 500;
+
+const progress = oneOf(...SCHEDULING_PROGRESS_STATUSES);
+const response = oneOf(...RESPONSE_STATUSES);
+const source = oneOf(...RESPONSE_SOURCES);
+const duty = oneOf(...SPECIALIZATION_CODES);
+const warning = oneOf(...SCHEDULING_WARNINGS);
+const unavailability = oneOf(...UNAVAILABILITY_REASONS);
+const shiftField = oneOf("title", "locationLabel", "kind", "complexity", "headcount", "notes", "requirements", "startsAt", "endsAt");
+const effect = oneOf("APPLY", "KEEP_PENDING", "RECONFIRM", "ONGOING_END_ADJUST");
+
+/** Approved scheduling audit actions, their metadata keys and the values each key may hold (§14). */
+const AUDIT_SCHEMA = {
+  "shift.create": { status: oneOf(...SHIFT_STATUSES), kind: oneOf(...SHIFT_KINDS), startsAt: instant, endsAt: instant, headcount: orNull(count), requirementCodes: listOf(duty) },
+  "shift.update": { fields: listOf(shiftField), version: count, requirementCodes: listOf(duty), quantitiesBefore: listOf(count), quantitiesAfter: listOf(count), headcountBefore: orNull(count), headcountAfter: orNull(count), startsAtBefore: instant, endsAtBefore: instant, startsAtAfter: instant, endsAtAfter: instant },
+  "shift.cancel": { cancelledAssignmentIds: listOf(id), version: count },
+  "shift.long_duration_ack": { startsAt: instant, endsAt: instant },
+  "assignment.create": { shiftId: id, assigneeId: id, dutySpecialization: orNull(duty), isTeamLead: flag, warningTypes: listOf(warning) },
+  "assignment.respond": { from: response, to: response, source, reasonCode: orNull(oneOf(...DECLINE_REASONS)), withdrawal: flag, lateWithdrawal: flag, lateAcceptance: flag },
+  "assignment.status_change": { from: progress, to: progress },
+  "assignment.progress_correction": { from: progress, to: progress, reason: reasonText },
+  "assignment.manager_complete": { from: progress, to: progress, reason: reasonText },
+  "assignment.cancel": { from: progress, shiftId: orNull(id), viaShiftCancel: flag },
+  "assignment.reassign": { replacedAssignmentId: id, newAssignmentId: id, fromAssigneeId: id, toAssigneeId: id },
+  "assignment.reschedule": { shiftId: id, effect, previousResponse: response, previousResponseSource: orNull(source), previousRespondedAt: orNull(instant), previousRespondedById: orNull(id), previousStartsAt: instant, previousEndsAt: instant },
+  "assignment.lead_change": { shiftId: id, previousLeadAssignmentId: orNull(id), newLeadAssignmentId: orNull(id) },
+  "assignment.travel_cover": { side: oneOf("BEFORE", "AFTER"), coveredById: orNull(id), previousCoveredById: orNull(id) },
+  "scheduling.override": { warningType: warning, relatedId: orNull(id) },
+  "availability.create": { userId: id, reason: unavailability, startsAt: instant, endsAt: instant },
+  "availability.update": { userId: id, reason: unavailability, startsAt: instant, endsAt: instant },
+  "availability.delete": { userId: id },
+} satisfies Record<string, Record<string, Value>>;
+
+/** The approved keys of each action. */
+export const SCHEDULING_AUDIT_ACTIONS = Object.fromEntries(
+  Object.entries(AUDIT_SCHEMA).map(([action, keys]) => [action, Object.keys(keys)]),
+) as unknown as { readonly [A in keyof typeof AUDIT_SCHEMA]: readonly string[] };
 export type SchedulingAuditAction = keyof typeof SCHEDULING_AUDIT_ACTIONS;
 
 export const SCHEDULING_AUDIT_ENTITY_TYPES = ["Shift", "Assignment", "SchedulingOverride", "EmployeeUnavailability"] as const;
@@ -87,9 +134,10 @@ export function validateSchedulingAuditEntry(entry: SchedulingAuditEntry): void 
   if (!isStructuredDetails(structured)) {
     throw new AuditPolicyError("FREE_TEXT_METADATA", "Audit metadata may contain only codes, ids, numbers, booleans and timestamps.");
   }
-  const allowed = SCHEDULING_AUDIT_ACTIONS[entry.action] as readonly string[];
-  for (const key of Object.keys(entry.metadata)) {
-    if (!allowed.includes(key)) throw new AuditPolicyError("UNKNOWN_METADATA_KEY", `Metadata key ${key} is not allowed for ${entry.action}.`);
+  const allowed = AUDIT_SCHEMA[entry.action] as Record<string, Value>;
+  for (const [key, value] of Object.entries(entry.metadata)) {
+    if (!Object.hasOwn(allowed, key)) throw new AuditPolicyError("UNKNOWN_METADATA_KEY", `Metadata key ${key} is not allowed for ${entry.action}.`);
+    if (!allowed[key](value)) throw new AuditPolicyError("INVALID_METADATA_VALUE", `Metadata key ${key} of ${entry.action} holds a value outside its allowed set.`);
   }
 }
 

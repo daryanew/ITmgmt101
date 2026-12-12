@@ -162,6 +162,17 @@ for (const action of EXCEPTION) {
   check(`audit: ${action} still bounds its reason`, (await code(entry(action, { reason: "   " }))) === "FREE_TEXT_METADATA" && (await code(entry(action, { reason: "x".repeat(501) }))) === "FREE_TEXT_METADATA");
 }
 
+// One word of user input must not pass as a code: only record ids can look like anything.
+const tokens = [];
+for (const [action, keys] of Object.entries(audit.SCHEDULING_AUDIT_ACTIONS)) {
+  for (const key of keys) {
+    if (EXCEPTION.includes(action) && key === "reason") continue;
+    for (const value of ["Sick", ["Sick"]]) if ((await code(entry(action, { [key]: value }))) === undefined) tokens.push(key);
+  }
+}
+check("audit: a single word is accepted by record-id keys only", tokens.length > 0 && tokens.every((key) => /Ids?$/.test(key)), [...new Set(tokens)].join(", "));
+check("audit: a code of another field is refused", (await code(entry("assignment.status_change", { from: "ACCEPTED" }))) === "INVALID_METADATA_VALUE" && (await code(entry("assignment.respond", { source: "SYSTEM" }))) === "INVALID_METADATA_VALUE");
+
 // Visibility: nothing in the application reads audit records back.
 const { readdirSync, readFileSync } = await import("node:fs");
 const readers = readdirSync("src", { recursive: true })
