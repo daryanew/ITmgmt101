@@ -62,6 +62,19 @@ export function parseProgress(body: unknown): ProgressInput {
   return parsed;
 }
 
+export type TeamLeadInput = { assignmentId: string | null; expectedLeadAssignmentId: string | null };
+
+/** Both fields are required, so a forgotten field can never clear the lead. */
+export function parseTeamLead(body: unknown): TeamLeadInput {
+  const input = asObject(body, ["assignmentId", "expectedLeadAssignmentId"]);
+  const id = (field: string) => {
+    const value = input[field];
+    if (value === undefined) invalid(field, `Send ${field}; use null for no Team Lead.`);
+    return value === null ? null : recordId(value, field);
+  };
+  return { assignmentId: id("assignmentId"), expectedLeadAssignmentId: id("expectedLeadAssignmentId") };
+}
+
 export function parseTravelCover(body: unknown): TravelCoverInput {
   const input = asObject(body, ["side", "transportAssignmentId", "expectedVersion"]);
   if (input.side !== "BEFORE" && input.side !== "AFTER") invalid("side", "side must be BEFORE or AFTER.");

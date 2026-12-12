@@ -39,7 +39,9 @@
     "verify:conflicts": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-conflicts.mjs",
     "db:conflicts:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-conflicts-db.mjs",
     "verify:responses": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-responses.mjs",
-    "db:responses:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-responses-db.mjs"
+    "db:responses:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-responses-db.mjs",
+    "verify:staffing": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-staffing.mjs",
+    "db:staffing:verify": "node --env-file=.env --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-staffing-db.mjs"
   },
   "dependencies": {
     "@prisma/client": "^6.19.0",

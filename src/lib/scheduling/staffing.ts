@@ -26,6 +26,50 @@ export type RequirementDiff = {
   removed: RequirementChange[];
 };
 
+export type CoverageRow = { id: string; status: string; responseStatus: string; dutySpecialization: string | null; isTeamLead: boolean };
+type Split = { confirmed: number; tentative: number };
+
+/**
+ * Coverage of one shift (§16, U7). A person counts once: in headcount, and in
+ * at most one duty - the one on the assignment, never the other skills of their
+ * profile. ACCEPTED is confirmed, PENDING is tentative; completed work still
+ * covers its place; declined and cancelled rows never count.
+ *
+ * `headcount` is a hard cap on open work; required quantities are targets, so a
+ * duty can be over-filled (`surplus`).
+ */
+export function computeCoverage(headcount: number | null, requirements: readonly Requirement[], rows: readonly CoverageRow[]) {
+  const covering = rows.filter((r) => r.status !== "CANCELLED" && (ACTIVE_STAFFING_RESPONSES as readonly string[]).includes(r.responseStatus));
+  const split = (list: readonly CoverageRow[]): Split => ({
+    confirmed: list.filter((r) => r.responseStatus === "ACCEPTED").length,
+    tentative: list.filter((r) => r.responseStatus === "PENDING").length,
+  });
+  const activeAssignments = covering.filter((r) => (ACTIVE_STAFFING_STATUSES as readonly string[]).includes(r.status)).length;
+  const byDuty = [...requirements]
+    .sort((a, b) => (a.specialization < b.specialization ? -1 : 1))
+    .map(({ specialization, quantity }) => {
+      const counted = split(covering.filter((r) => r.dutySpecialization === specialization));
+      const total = counted.confirmed + counted.tentative;
+      return { specialization, required: quantity, ...counted, remaining: Math.max(0, quantity - total), surplus: Math.max(0, total - quantity) };
+    });
+  const lead = covering.find((r) => r.isTeamLead) ?? null;
+  return {
+    headcount: {
+      limit: headcount,
+      activeAssignments,
+      freePlaces: headcount === null ? null : Math.max(0, headcount - activeAssignments),
+      ...split(covering),
+    },
+    requirements: byDuty,
+    withoutDuty: split(covering.filter((r) => !requirements.some((q) => q.specialization === r.dutySpecialization))),
+    missingSpecializations: byDuty.filter((d) => d.remaining > 0).map((d) => d.specialization),
+    teamLead: {
+      status: lead === null ? "REQUIRED" : lead.responseStatus === "ACCEPTED" ? "CONFIRMED" : "NOT_CONFIRMED",
+      assignmentId: lead?.id ?? null,
+    },
+  };
+}
+
 /** Differences between the stored and the desired requirements, ordered by code. Never delete-and-recreate. */
 export function diffRequirements(current: readonly Requirement[], desired: readonly Requirement[]): RequirementDiff {
   const before = new Map(current.map((r) => [r.specialization, r.quantity]));

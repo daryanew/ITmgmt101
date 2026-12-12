@@ -76,6 +76,7 @@ export function createFakeDb({ defaults = {}, relations = {}, unique = {} } = {}
         if (distinct) found = found.filter((r, i) => found.findIndex((o) => distinct.every((k) => o[k] === r[k])) === i);
         return found.slice(0, take ?? found.length).map((r) => out(table, r));
       },
+      findFirst: async ({ where, orderBy } = {}) => out(table, rows().filter((r) => matches(r, where)).sort(ordering(orderBy))[0]),
       count: async ({ where } = {}) => rows().filter((r) => matches(r, where)).length,
       create: async ({ data: input }) => (write("create"), out(table, insert(input))),
       createMany: async ({ data: input }) => (write("createMany"), input.forEach(insert), { count: input.length }),
