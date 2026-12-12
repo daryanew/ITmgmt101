@@ -28,6 +28,7 @@ enum AssignmentStatus {
   IN_PROGRESS
   DONE
   CANCELLED // Stage 2 (migration 001). Not a legacy UI transition.
+  NOT_PERFORMED // Attendance (migration 004). Set only through attendance recording.
 }
 
 enum AssignmentResponse {
@@ -92,6 +93,43 @@ enum UnavailabilityReason {
   OTHER
 }
 
+// Attendance (migrations 004-005, docs/ATTENDANCE_PERFORMANCE_PLAN.md).
+enum AttendanceOutcome {
+  FULL_ATTENDANCE
+  PARTIAL_ATTENDANCE
+  NO_SHOW
+  EXCUSED_ABSENCE
+}
+
+enum AttendanceSource {
+  MANAGER_RECORDED
+  EMPLOYEE_REPORT_APPROVED
+  EMPLOYEE_REPORT_CORRECTED
+}
+
+enum AttendanceCorrectionReason {
+  DATA_ENTRY_ERROR
+  LATE_INFORMATION
+  TIMESHEET_RECONCILIATION
+  EMPLOYEE_CLARIFICATION
+  OTHER
+}
+
+enum WorkReportStatus {
+  SUBMITTED
+  RETURNED
+  SUPERSEDED
+  APPROVED
+  CORRECTED
+}
+
+enum WorkReportReturnReason {
+  TIMES_UNCLEAR
+  MISSING_BREAKS
+  TRAVEL_UNCLEAR
+  OTHER
+}
+
 model User {
   id              String           @id @default(cuid())
   telegramId      String           @unique
@@ -116,6 +154,13 @@ model User {
   schedulingOverrides   SchedulingOverride[]     @relation("OverrideCreatedBy")
   unavailability        EmployeeUnavailability[] @relation("UnavailabilityUser")
   createdUnavailability EmployeeUnavailability[] @relation("UnavailabilityCreatedBy")
+
+  // Attendance back-relations (Prisma-only; no column on the User table).
+  submittedWorkReports WorkReport[]         @relation("WorkReportSubmittedBy")
+  reviewedWorkReports  WorkReport[]         @relation("WorkReportReviewedBy")
+  confirmedAttendance  AttendanceRecord[]   @relation("AttendanceConfirmedBy")
+  createdAttendance    AttendanceRecord[]   @relation("AttendanceCreatedBy")
+  attendanceRevisions  AttendanceRevision[] @relation("AttendanceRevisionActor")
 
   @@index([role, isActive])
 }
@@ -254,6 +299,9 @@ model Assignment {
   cancelReason            String?
   replacesAssignmentId    String?            @unique
   version                 Int                @default(0)
+  /// Set when a row is declined: true = withdrawal of an acceptance, false =
+  /// first answer. Null = not declined, or declined before this column existed.
+  withdrawal              Boolean?
 
   shift              Shift?               @relation(fields: [shiftId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   duty               ShiftRequirement?    @relation(fields: [shiftId, dutySpecialization], references: [shiftId, specialization], onDelete: Restrict, onUpdate: Restrict)
@@ -267,6 +315,8 @@ model Assignment {
   travelAfterCovers  Assignment[]         @relation("TravelAfterCover")
   overrides          SchedulingOverride[] @relation("OverrideSubject")
   relatedOverrides   SchedulingOverride[] @relation("OverrideRelatedAssignment")
+  workReports        WorkReport[]
+  attendance         AttendanceRecord?
 
   /// Target of the same-employee composite cover-link foreign keys.
   @@unique([id, assigneeId])
@@ -319,4 +369,89 @@ model EmployeeUnavailability {
   overrides SchedulingOverride[]
 
   @@index([userId, startsAt])
+}
+
+/// An employee's own account of what was worked. Submitted values never change;
+/// only the status and review fields do. Never confirmed attendance by itself.
+model WorkReport {
+  id                        String                  @id @default(cuid())
+  assignmentId              String
+  submittedById             String
+  version                   Int
+  status                    WorkReportStatus        @default(SUBMITTED)
+  actualStartAt             DateTime                @db.Timestamptz(3)
+  actualEndAt               DateTime                @db.Timestamptz(3)
+  breakMinutes              Int                     @default(0)
+  actualTravelBeforeMinutes Int                     @default(0)
+  actualTravelAfterMinutes  Int                     @default(0)
+  reportedWorkingMinutes    Int
+  comment                   String?
+  submittedAt               DateTime                @default(now()) @db.Timestamptz(3)
+  reviewedById              String?
+  reviewedAt                DateTime?               @db.Timestamptz(3)
+  returnReasonCode          WorkReportReturnReason?
+  returnComment             String?
+
+  assignment  Assignment         @relation(fields: [assignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  submittedBy User               @relation("WorkReportSubmittedBy", fields: [submittedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reviewedBy  User?              @relation("WorkReportReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  records     AttendanceRecord[]
+
+  @@unique([assignmentId, version])
+  /// Target of the same-assignment composite foreign key of AttendanceRecord.
+  @@unique([id, assignmentId])
+  @@index([status, submittedAt])
+  @@index([submittedById])
+  @@index([reviewedById])
+}
+
+/// Manager-confirmed attendance, at most one per assignment. No row = not recorded.
+model AttendanceRecord {
+  id                        String            @id @default(cuid())
+  assignmentId              String            @unique
+  outcome                   AttendanceOutcome
+  source                    AttendanceSource
+  sourceReportId            String?
+  actualStartAt             DateTime?         @db.Timestamptz(3)
+  actualEndAt               DateTime?         @db.Timestamptz(3)
+  breakMinutes              Int               @default(0)
+  actualTravelBeforeMinutes Int               @default(0)
+  actualTravelAfterMinutes  Int               @default(0)
+  actualWorkingMinutes      Int
+  confirmedById             String
+  confirmedAt               DateTime          @db.Timestamptz(3)
+  version                   Int               @default(0)
+  createdById               String
+  createdAt                 DateTime          @default(now())
+  updatedAt                 DateTime          @updatedAt
+
+  assignment   Assignment           @relation(fields: [assignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  sourceReport WorkReport?          @relation(fields: [sourceReportId, assignmentId], references: [id, assignmentId], onDelete: Restrict, onUpdate: Restrict)
+  confirmedBy  User                 @relation("AttendanceConfirmedBy", fields: [confirmedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdBy    User                 @relation("AttendanceCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  revisions    AttendanceRevision[]
+
+  @@index([actualStartAt])
+  @@index([sourceReportId, assignmentId])
+  @@index([confirmedById])
+  @@index([createdById])
+}
+
+/// Append-only history of one attendance record (enforced by the service).
+model AttendanceRevision {
+  id                 String                      @id @default(cuid())
+  attendanceRecordId String
+  revision           Int
+  snapshot           Json
+  correctionReason   AttendanceCorrectionReason?
+  /// Manager-only.
+  correctionComment  String?
+  actorId            String
+  createdAt          DateTime                    @default(now())
+
+  record AttendanceRecord @relation(fields: [attendanceRecordId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actor  User             @relation("AttendanceRevisionActor", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([attendanceRecordId, revision])
+  @@index([actorId])
 }

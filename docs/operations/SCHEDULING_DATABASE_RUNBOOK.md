@@ -508,3 +508,53 @@ npm.cmd run test:e2e -- --no-build                reuse the current build
 - The server uses port 3120. Screenshots are written to `e2e/screenshots` (not committed).
 - A build made by this command and one made for another database are interchangeable; do not build while a
   server from the same folder is running.
+
+## 13. Attendance migrations 004-006
+
+**Status: rehearsed locally only. Applying them to the personal database needs explicit approval of the exact
+SQL. The shared database is never a target.**
+
+| Step | File | Transaction | Repeatable |
+|---|---|---|---|
+| 1 | `004_assignment_status_not_performed.sql` | own, committed (the enum value must be committed before use) | no |
+| 2 | `005_attendance_schema_and_security.sql` | one atomic transaction with pre- and postconditions | no |
+| 3 | `006_verify_attendance.sql` | READ ONLY, ends with ROLLBACK | yes |
+
+`003_verify_scheduling.sql` describes the state before 005 and no longer passes afterwards (the status labels,
+the lifecycle CHECK and the Team Lead index change). It is applied history and is not edited; use
+`verify-db-scheduling.mjs`, which recognises both states.
+
+### 13.1 Backup and restore test (before step 1)
+
+1. Stop the local dev server.
+2. Baseline: `node --env-file=.env scripts/verify-db-scheduling.mjs --expect-ref kvfultpnrzixxllsxbwl --baseline`.
+3. Backup (§4.2 storage rules apply):
+   `node --env-file=.env scripts/db-scheduling-backup.mjs --expect-ref kvfultpnrzixxllsxbwl --out-dir "C:\Users\<you>\iosis-db-backups" --pg-bin "C:\Tools\pgsql-17.12\pgsql\bin" --execute`
+4. Restore test on the disposable local server (never reads `.env`):
+   `node scripts/local-pg-test.mjs start`, then `node scripts/local-pg-test.mjs restore-current --dump "<file>"`.
+   It must end with `restore test PASSED`, and the row counts must match the baseline.
+5. Afterwards `node scripts/local-pg-test.mjs destroy`: the local copy holds personal data.
+
+### 13.2 Apply
+
+1. Dry run each file and record the SHA-256:
+   `node --env-file=.env scripts/db-scheduling-run.mjs --expect-ref kvfultpnrzixxllsxbwl --file <name>`
+2. Run 004, then 005, then 006, each with `--execute`.
+3. `node --env-file=.env scripts/verify-db-scheduling.mjs --expect-ref kvfultpnrzixxllsxbwl` and
+   `node --env-file=.env scripts/verify-db-security.mjs`.
+4. Compare row counts with the baseline.
+
+Stop on any refusal, failed condition, lock timeout or unexpected count, and report. Until 005 is applied, do not
+run this branch's application against the database: its Prisma Client expects the new column and tables. If 004
+succeeded and 005 failed, only the unused enum value exists; fix the cause and run 005 alone.
+
+**Locks:** 005 takes a short ACCESS EXCLUSIVE lock on `Assignment` (one nullable column, a replaced CHECK, a
+rebuilt partial index) and SHARE ROW EXCLUSIVE on `User`; `lock_timeout` makes it fail instead of waiting.
+
+### 13.3 Rollback limitations
+
+- `rollback/005_compensate_attendance.sql` (runner flag `--confirm-destructive-rollback`, separate approval)
+  works only while the three new tables are empty, no `Assignment` is `NOT_PERFORMED` and no `withdrawal` value
+  is set. After the feature has been used, going back means restoring the backup, which loses later changes.
+- The enum value `NOT_PERFORMED` cannot be removed.
+- Code from before this change does not know `NOT_PERFORMED`; its Prisma Client fails on reading such a row.

@@ -7,7 +7,7 @@
 // Usage (PowerShell):
 //   node --env-file=.env scripts/db-scheduling-run.mjs --expect-ref <ref> --file <name>            # dry run
 //   node --env-file=.env scripts/db-scheduling-run.mjs --expect-ref <ref> --file <name> --execute  # runs it
-//   rollback: add --confirm-destructive-rollback (only for rollback/002_compensate_scheduling_schema.sql)
+//   rollback: add --confirm-destructive-rollback (only for the files under rollback/)
 //
 // Without --execute nothing connects to any database.
 //
@@ -31,13 +31,20 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildGuardedEnv, evaluateTarget, redact, secretsOf } from "./lib/db-target-guard.mjs";
+import { ATTENDANCE_MIGRATION_FILES, ATTENDANCE_ROLLBACK_FILE } from "./lib/attendance-db-inventory.mjs";
 import { MIGRATION_FILES, ROLLBACK_FILES } from "./lib/scheduling-db-inventory.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SQL_DIR = path.join(ROOT, "prisma", "sql", "scheduling");
 const SCHEMA = path.join(ROOT, "prisma", "schema.prisma");
 const PRISMA_CLI = path.join(ROOT, "node_modules", "prisma", "build", "index.js");
-const ROLLBACK_CONFIRM_SQL = "SET iosis.confirm_compensate_002 = 'DROP-NEW-SCHEDULING-OBJECTS';\n";
+/** The confirmation each compensating script insists on. */
+const ROLLBACK_CONFIRM_SQL = {
+  [ROLLBACK_FILES[0]]: "SET iosis.confirm_compensate_002 = 'DROP-NEW-SCHEDULING-OBJECTS';\n",
+  [ATTENDANCE_ROLLBACK_FILE]: "SET iosis.confirm_compensate_005 = 'DROP-ATTENDANCE-OBJECTS';\n",
+};
+/** Verification files run with read-only rules. */
+const READ_ONLY_FILES = ["003_verify_scheduling.sql", "006_verify_attendance.sql"];
 
 function fail(message) {
   console.error(`REFUSED: ${message}`);
@@ -90,10 +97,11 @@ function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.file) fail("--file is required");
 
-  const allowed = [...MIGRATION_FILES, ...ROLLBACK_FILES];
+  const rollbacks = [...ROLLBACK_FILES, ATTENDANCE_ROLLBACK_FILE];
+  const allowed = [...MIGRATION_FILES, ...ATTENDANCE_MIGRATION_FILES, ...rollbacks];
   const normalized = args.file.replace(/\\/g, "/");
   if (!allowed.includes(normalized)) fail(`--file must be one of: ${allowed.join(", ")}`);
-  const isRollback = ROLLBACK_FILES.includes(normalized);
+  const isRollback = rollbacks.includes(normalized);
   if (isRollback && !args.confirmRollback) fail("rollback files need --confirm-destructive-rollback");
   if (!isRollback && args.confirmRollback) fail("--confirm-destructive-rollback is only valid for rollback files");
 
@@ -106,7 +114,7 @@ function main() {
   if (configProblems.length) fail(configProblems.join("; "));
   if (!existsSync(PRISMA_CLI)) fail("local Prisma CLI not found (npm install)");
 
-  const purpose = normalized.startsWith("003_") ? "read" : "migrate";
+  const purpose = READ_ONLY_FILES.includes(normalized) ? "read" : "migrate";
   const decision = evaluateTarget({ env: process.env, expectRef: args.expectRef, purpose });
   if (!decision.ok) fail(`target guard:\n  - ${decision.reasons.join("\n  - ")}`);
 
@@ -128,7 +136,7 @@ function main() {
   const cliArgs = [PRISMA_CLI, "db", "execute", "--schema", SCHEMA];
   const options = { cwd: ROOT, env: childEnv, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 };
   const result = isRollback
-    ? spawnSync(process.execPath, [...cliArgs, "--stdin"], { ...options, input: ROLLBACK_CONFIRM_SQL + sql })
+    ? spawnSync(process.execPath, [...cliArgs, "--stdin"], { ...options, input: ROLLBACK_CONFIRM_SQL[normalized] + sql })
     : spawnSync(process.execPath, [...cliArgs, "--file", filePath], options);
 
   const secrets = secretsOf(decision.url);

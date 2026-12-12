@@ -58,6 +58,7 @@ export const SCHEDULING_FIELDS = [
   "declineReasonCode",
   "declineComment",
   "lateWithdrawal",
+  "withdrawal",
   "cancelledAt",
   "cancelledById",
   "cancelReason",

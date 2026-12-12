@@ -9,7 +9,7 @@
 // separate from `assignmentStatuses` in src/lib/operations-types.ts, which the
 // existing production API still uses with exactly TODO / IN_PROGRESS / DONE.
 
-export const SCHEDULING_PROGRESS_STATUSES = ["TODO", "IN_PROGRESS", "DONE", "CANCELLED"] as const;
+export const SCHEDULING_PROGRESS_STATUSES = ["TODO", "IN_PROGRESS", "DONE", "CANCELLED", "NOT_PERFORMED"] as const;
 export type ProgressStatus = (typeof SCHEDULING_PROGRESS_STATUSES)[number];
 
 export const RESPONSE_STATUSES = ["NOT_REQUIRED", "PENDING", "ACCEPTED", "DECLINED"] as const;

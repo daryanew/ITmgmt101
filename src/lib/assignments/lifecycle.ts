@@ -57,7 +57,7 @@ export function normalizeReason(value: unknown): string | null {
 
 export function isValidCombination(state: LifecycleState): boolean {
   const { kind, status, response } = state;
-  if (kind === "LEGACY") return response === "NOT_REQUIRED";
+  if (kind === "LEGACY") return response === "NOT_REQUIRED" && status !== "NOT_PERFORMED";
   switch (response) {
     case "PENDING":
       return status === "TODO" || status === "CANCELLED";
@@ -253,6 +253,8 @@ export function canTransitionProgress(ctx: ProgressContext): ProgressDecision | 
   const from = state.status;
   if (!isValidCombination(state)) return deny("INVALID_STATE", "The assignment is in an invalid state.");
   if (from === "CANCELLED") return deny("CANCELLED", "A cancelled assignment cannot be changed.");
+  // Entered and left only through attendance recording, never by a progress update.
+  if (from === "NOT_PERFORMED" || to === "NOT_PERFORMED") return deny("ATTENDANCE_ONLY", "Attendance decides this status; correct the attendance record.");
   if (from === to) return { ok: true, changed: false, from, to, reason: null, reopen: false, audit: null };
   const isManager = ctx.actor === "MANAGER";
   if (typeof ctx.assigneeActive !== "boolean") return deny("ASSIGNEE_STATE_UNKNOWN", "The assignee's activity must be checked first.");

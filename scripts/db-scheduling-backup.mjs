@@ -22,7 +22,8 @@ import { createReadStream, existsSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateTarget, redact, secretsOf } from "./lib/db-target-guard.mjs";
-import { EXISTING_TABLES } from "./lib/scheduling-db-inventory.mjs";
+import { ATTENDANCE_TABLES } from "./lib/attendance-db-inventory.mjs";
+import { EXISTING_TABLES, NEW_TABLES } from "./lib/scheduling-db-inventory.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MIN_CLIENT_MAJOR = 17; // server is PostgreSQL 17.x; pg_dump must not be older
@@ -110,6 +111,14 @@ function verifyDump(file, pgBin) {
   const r = spawnSync(restore, ["--list", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (r.status !== 0) fail(`pg_restore --list failed (exit ${r.status}): the archive is not readable`);
   const assessment = assessToc(r.stdout);
+  // Every later table the archive defines must come with its data.
+  for (const table of [...NEW_TABLES, ...ATTENDANCE_TABLES]) {
+    if (new RegExp(`\\bTABLE public ${table}\\b`).test(r.stdout) && !new RegExp(`\\bTABLE DATA public ${table}\\b`).test(r.stdout)) {
+      assessment.errors.push(`table data ${table} missing`);
+    }
+  }
+  const tables = [...r.stdout.matchAll(/\bTABLE DATA public (\w+)/g)].map((m) => m[1]);
+  console.log(`tables:   ${tables.length} with data (${tables.join(", ")})`);
   console.log(`archive:  readable by ${v.version} (${assessment.entries} TOC entries)`);
   for (const w of assessment.warnings) console.log(`warning:  ${w}`);
   for (const e of assessment.errors) console.log(`error:    ${e}`);
@@ -146,7 +155,7 @@ async function main() {
   const url = new URL(decision.url);
   const head = spawnSync("git", ["rev-parse", "--short", "HEAD"], { cwd: ROOT, encoding: "utf8" }).stdout?.trim() || "nohead";
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-  const fileName = `iosis-employee-dev_${decision.summary.ref}_${stamp}_pre-stage2c_${head}.dump`;
+  const fileName = `iosis-employee-dev_${decision.summary.ref}_${stamp}_pre-migration_${head}.dump`;
   const outFile = path.join(path.resolve(args.outDir), fileName);
   if (existsSync(outFile)) fail("output file already exists");
 
@@ -180,7 +189,7 @@ async function main() {
   env.PGPASSWORD = decodeURIComponent(url.password);
   env.PGSSLMODE = "require";
   env.PGCONNECT_TIMEOUT = "15";
-  env.PGAPPNAME = "iosis-stage2c-backup";
+  env.PGAPPNAME = "iosis-backup";
 
   const r = spawnSync(dump, dumpArgs, { env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   const secrets = secretsOf(decision.url);

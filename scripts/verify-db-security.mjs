@@ -22,7 +22,10 @@ import { checkDevDatabase } from "../src/lib/dev/dev-environment.mjs";
 // with its RLS script (see prisma/sql/secure-*.sql). The four scheduling tables
 // are secured by prisma/sql/scheduling/002_scheduling_schema_and_security.sql.
 const SCHEDULING_TABLES = ["Shift", "ShiftRequirement", "SchedulingOverride", "EmployeeUnavailability"];
-const TABLES = ["User", "AuthSession", "AuditEvent", "EmployeeProfile", "Assignment", ...SCHEDULING_TABLES];
+// Added by scheduling/005_attendance_schema_and_security.sql, owner-only like the scheduling tables.
+const ATTENDANCE_TABLES = ["WorkReport", "AttendanceRecord", "AttendanceRevision"];
+const OWNER_ONLY_TABLES = [...SCHEDULING_TABLES, ...ATTENDANCE_TABLES];
+const TABLES = ["User", "AuthSession", "AuditEvent", "EmployeeProfile", "Assignment", ...OWNER_ONLY_TABLES];
 const PUBLIC_ROLES = ["anon", "authenticated"];
 // The scheduling tables grant nothing to service_role either (design M2); only
 // the owner postgres holds privileges. Existing tables keep service_role=Dxtm.
@@ -43,6 +46,9 @@ const KEY_COLUMN = {
   ShiftRequirement: "id",
   SchedulingOverride: "id",
   EmployeeUnavailability: "id",
+  WorkReport: "id",
+  AttendanceRecord: "id",
+  AttendanceRevision: "id",
 };
 const BLOCKED_OPERATIONS = [
   ["SELECT", (table) => `SELECT count(*)::int AS n FROM public."${table}"`],
@@ -195,7 +201,7 @@ for (const role of PUBLIC_ROLES) {
 }
 
 // ------------------------------------------------------------------ 4b. Scheduling tables: no service_role privileges
-for (const table of SCHEDULING_TABLES) {
+for (const table of OWNER_ONLY_TABLES) {
   const name = `service_role holds no privileges on "${table}"`;
   try {
     const rows = await prisma.$queryRawUnsafe(
@@ -233,7 +239,7 @@ try {
       .split(",")
       .filter((entry) => PUBLIC_ROLES.some((role) => entry.startsWith(`${role}=`)));
     record(publicGrants.length === 0, `No anon/authenticated ACL entries on "${tableName}"`, publicGrants.join(" ") || "none");
-    if (SCHEDULING_TABLES.includes(tableName)) {
+    if (OWNER_ONLY_TABLES.includes(tableName)) {
       record(table.acl === SCHEDULING_TABLE_ACL, `"${tableName}" ACL is owner-only`, table.acl || "(default)");
     }
   }

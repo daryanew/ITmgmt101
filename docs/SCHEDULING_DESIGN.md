@@ -840,6 +840,36 @@ Until then the API accepts no event identifiers.
 | 11 | Event FK integration | coordinated |
 | 12 | Regression, documentation, PR | — |
 
+**Current roadmap (approved 2026-12-13).** Member 2 also owns Event Management, which replaces the separate
+owner assumed in §17 and row 11. One Pull Request at the end, from the same branch:
+
+| # | Stage | State |
+|---|---|---|
+| 1 | Employee Assignment & Workload | done |
+| 2 | Attendance & Performance ([plan](ATTENDANCE_PERFORMANCE_PLAN.md)) | in progress |
+| 3 | Event Management | approved scope below, needs separate authorization to start |
+| 4 | Management Dashboard | after Event Management |
+
+Telegram integration and final team integration are excluded. The full remote 20-round regression follows
+stage 4, before the Pull Request.
+
+**Event Management scope.** Event → shifts → assignments → attendance and performance. An event has a generated
+id, name, type, optional client name and contact, venue, optional address, planned start and end, responsible
+manager, description and technical requirements, internal notes, status and creation, update and cancellation
+audit. It offers list, search and filters, create and edit, a controlled lifecycle, a detail page, shift
+creation from the event, several shifts per event, consolidated staffing, planned versus actual labour hours,
+attendance and completion summary, history, and event information on assignment pages. Standalone shifts stay.
+No scheduling entity is duplicated; setup, dismantling and transport shifts may lie outside the event interval;
+changing event dates never reschedules shifts silently.
+
+Equipment allocation is future work (Event → allocation). The event page says "Equipment integration pending";
+equipment readiness is unavailable, never zero. No inventory or allocation tables, unvalidated foreign keys, QR
+codes or equipment APIs.
+
+**Management Dashboard scope.** Upcoming and active events, staffing readiness, shortages, missing Team Leads,
+pending responses, conflicts, workload, planned versus actual hours, attendance and completion, missing
+attendance, date filters and drill-down. No invented metrics and no financial or disciplinary functions.
+
 ## 19. Testing strategy
 
 - **Stage 1 (done):** `npm run verify:workload` — pure checks for time, intervals, travel, warnings and

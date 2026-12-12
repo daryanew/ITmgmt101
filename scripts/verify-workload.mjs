@@ -603,7 +603,7 @@ const RESPONSES = ty.RESPONSE_STATUSES;
   // Expected combination table (§5), written independently of the implementation.
   const expected = {
     LEGACY: { NOT_REQUIRED: ["TODO", "IN_PROGRESS", "DONE", "CANCELLED"], PENDING: [], ACCEPTED: [], DECLINED: [] },
-    SCHEDULED: { NOT_REQUIRED: [], PENDING: ["TODO", "CANCELLED"], ACCEPTED: ["TODO", "IN_PROGRESS", "DONE", "CANCELLED"], DECLINED: ["TODO"] },
+    SCHEDULED: { NOT_REQUIRED: [], PENDING: ["TODO", "CANCELLED"], ACCEPTED: ["TODO", "IN_PROGRESS", "DONE", "CANCELLED", "NOT_PERFORMED"], DECLINED: ["TODO"] },
   };
   for (const kind of ["LEGACY", "SCHEDULED"]) {
     for (const response of RESPONSES) {

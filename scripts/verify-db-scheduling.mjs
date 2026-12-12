@@ -12,6 +12,7 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as attendance from "./lib/attendance-db-inventory.mjs";
 import { evaluateTarget, redact, secretsOf } from "./lib/db-target-guard.mjs";
 import * as inv from "./lib/scheduling-db-inventory.mjs";
 
@@ -78,13 +79,17 @@ export async function runSchedulingChecks(url, { baseline = false } = {}) {
           return;
         }
 
+        // Migration 005 changes three of these facts; which set applies is read from the database.
+        const [{ hasAttendance }] = await q(`SELECT to_regclass('public."AttendanceRecord"') IS NOT NULL AS "hasAttendance"`);
+        check("session", `attendance migrations ${hasAttendance ? "applied" : "not applied"} (informational)`, true);
+
         // Enums
         const enums = await q(`
           SELECT t.typname AS name, array_agg(e.enumlabel::text ORDER BY e.enumsortorder) AS labels
           FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace JOIN pg_enum e ON e.enumtypid = t.oid
           WHERE n.nspname = 'public' GROUP BY t.typname`);
         const enumMap = Object.fromEntries(enums.map((e) => [e.name, e.labels]));
-        check("enum", "AssignmentStatus has CANCELLED", JSON.stringify(enumMap.AssignmentStatus) === JSON.stringify(inv.ASSIGNMENT_STATUS_AFTER));
+        check("enum", "AssignmentStatus labels", JSON.stringify(enumMap.AssignmentStatus) === JSON.stringify(hasAttendance ? attendance.STATUS_AFTER_004 : inv.ASSIGNMENT_STATUS_AFTER));
         for (const [name, labels] of Object.entries(inv.NEW_ENUMS)) {
           check("enum", name, JSON.stringify(enumMap[name]) === JSON.stringify(labels), JSON.stringify(enumMap[name]));
         }
@@ -111,7 +116,11 @@ export async function runSchedulingChecks(url, { baseline = false } = {}) {
         }
         for (const c of inv.ASSIGNMENT_EXISTING_COLUMNS) check("column", `Assignment.${c} (existing)`, colMap.has(`Assignment.${c}`));
         const assignmentColumns = cols.filter((r) => r.t === "Assignment").length;
-        check("column", "Assignment has 34 columns", assignmentColumns === 34, String(assignmentColumns));
+        const expectedColumns = hasAttendance ? 35 : 34;
+        check("column", `Assignment has ${expectedColumns} columns`, assignmentColumns === expectedColumns, String(assignmentColumns));
+        if (hasAttendance) {
+          for (const [name, labels] of Object.entries(attendance.ATTENDANCE_ENUMS)) check("enum", name, JSON.stringify(enumMap[name]) === JSON.stringify(labels));
+        }
 
         // Constraints
         const cons = await q(`
@@ -150,7 +159,8 @@ export async function runSchedulingChecks(url, { baseline = false } = {}) {
             r.t === spec.table &&
             r.valid &&
             r.uniq === (spec.kind !== "index") &&
-            (spec.kind === "partial-unique" ? r.pred && spec.predicateIncludes.every((x) => r.pred.includes(x)) : !r.pred);
+            (spec.kind === "partial-unique" ? r.pred && spec.predicateIncludes.every((x) => r.pred.includes(x)) : !r.pred) &&
+            (spec.name !== "Assignment_active_team_lead" || r.pred.includes("NOT_PERFORMED") === hasAttendance);
           check("index", `${spec.name} (${spec.kind})`, ok, r?.pred ?? "");
         }
 
@@ -181,6 +191,20 @@ export async function runSchedulingChecks(url, { baseline = false } = {}) {
               `public."${t}"`,
             );
             check("security", `${t}: ${role} has no privileges`, held.length === 0 && !col, held.join(","));
+          }
+        }
+        if (hasAttendance) {
+          for (const [t, names] of Object.entries(attendance.ATTENDANCE_CHECKS)) {
+            for (const name of names) check("check", name, conMap.get(`${t}.${name}`)?.valid);
+          }
+          for (const [t, name] of attendance.ATTENDANCE_FOREIGN_KEYS) {
+            const r = conMap.get(`${t}.${name}`);
+            check("fk", `${name} RESTRICT/RESTRICT`, r && r.del === "r" && r.upd === "r" && r.valid);
+          }
+          for (const [t, name] of attendance.ATTENDANCE_INDEXES) check("index", name, idxMap.get(name)?.t === t && idxMap.get(name)?.valid);
+          for (const t of attendance.ATTENDANCE_TABLES) {
+            const r = relMap.get(t);
+            check("security", `${t}: RLS, owner-only, no policies`, r && r.rls && !r.force && r.policies === 0 && !r.public_grant && r.acl === "{postgres=arwdDxtm/postgres}", r?.acl ?? "");
           }
         }
         for (const t of inv.EXISTING_TABLES) {

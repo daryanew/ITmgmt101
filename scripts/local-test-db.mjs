@@ -3,6 +3,7 @@
 // Supabase project, filled with synthetic rows only. Never reads .env.
 //
 //   node scripts/local-test-db.mjs            (re)create the databases
+//   node scripts/local-test-db.mjs --scheduling-only   stop before the attendance migrations (rehearsal)
 //   node scripts/local-pg-test.mjs destroy    remove the whole cluster
 //
 // Parity with Supabase is checked by scripts/verify-env-parity.mjs.
@@ -18,6 +19,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PSQL = "C:\\Tools\\pgsql-17.12\\pgsql\\bin\\psql.exe";
 const TEST_ROOT = path.join(os.homedir(), "iosis-pg-test");
 const BASE_COMMIT = "b842725"; // schema before the Stage 2 migrations
+const ATTENDANCE = process.argv.includes("--scheduling-only") ? [] : ["scheduling/004_assignment_status_not_performed.sql", "scheduling/005_attendance_schema_and_security.sql"];
 
 const run = (args, options = {}) => spawnSync(process.execPath, args, { cwd: ROOT, encoding: "utf8", ...options });
 const fail = (message) => {
@@ -26,9 +28,9 @@ const fail = (message) => {
 };
 
 function psql(database, role, sql) {
-  const env = { ...process.env, PGPASSWORD: readFileSync(path.join(TEST_ROOT, role === LOCAL_ADMIN_ROLE ? "admin.pw" : "app.pw"), "utf8").trim() };
-  delete env.DATABASE_URL;
-  delete env.DIRECT_URL;
+  // Inherited PG* variables (PGHOSTADDR, PGSERVICE, ...) could redirect psql.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(PG|DATABASE_URL$|DIRECT_URL$)/i.test(key)));
+  env.PGPASSWORD = readFileSync(path.join(TEST_ROOT, role === LOCAL_ADMIN_ROLE ? "admin.pw" : "app.pw"), "utf8").trim();
   const args = ["--host", LOCAL_HOST, "--port", String(LOCAL_PORT), "--username", role, "--dbname", database, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"];
   const r = spawnSync(PSQL, args, { input: sql, env, encoding: "utf8" });
   if (r.status !== 0) fail(r.stderr);
@@ -40,6 +42,12 @@ if (started.status !== 0 && !/already running/i.test(`${started.stdout}${started
 
 const [template, ...clones] = LOCAL_TEST_DATABASES;
 const admin = (sql) => psql(LOCAL_MAINTENANCE_DATABASE, LOCAL_ADMIN_ROLE, sql);
+// Before anything is dropped or created: the server itself must be the local one.
+admin(`DO $$ BEGIN
+  IF host(inet_server_addr()) IS DISTINCT FROM '${LOCAL_HOST}' OR inet_server_port() IS DISTINCT FROM ${LOCAL_PORT} THEN
+    RAISE EXCEPTION 'refusing: not connected to the local test server';
+  END IF;
+END $$;`);
 // The roles Supabase provides; `postgres` owns the tables and is not a superuser.
 const appPassword = readFileSync(path.join(TEST_ROOT, "app.pw"), "utf8").trim().replace(/'/g, "''");
 admin(`DO $$ BEGIN
@@ -74,7 +82,7 @@ try {
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
-for (const file of ["secure-data-api.sql", "secure-assignment.sql", "secure-employee-profile.sql", "scheduling/001_assignment_status_cancelled.sql", "scheduling/002_scheduling_schema_and_security.sql"]) {
+for (const file of ["secure-data-api.sql", "secure-assignment.sql", "secure-employee-profile.sql", "scheduling/001_assignment_status_cancelled.sql", "scheduling/002_scheduling_schema_and_security.sql", ...ATTENDANCE]) {
   apply(readFileSync(path.join(ROOT, "prisma", "sql", file), "utf8"));
 }
 // Bystander rows: every suite must leave accounts and audit history it did not create untouched.

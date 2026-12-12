@@ -12,6 +12,7 @@
 //   node scripts/local-pg-test.mjs start | stop | status
 //   node scripts/local-pg-test.mjs restore --dump <file> restore into iosis_restore_test and verify
 //   node scripts/local-pg-test.mjs verify-restore --dump <file>
+//   node scripts/local-pg-test.mjs restore-current --dump <file>   backup of a migrated database
 //   node scripts/local-pg-test.mjs clone --to <db> [--from <db>]
 //   node scripts/local-pg-test.mjs sql --db <db> --file <name> [--confirm-destructive-rollback]
 //   node scripts/local-pg-test.mjs verify --db <db> [--baseline]
@@ -418,6 +419,38 @@ async function verifyRestore(dump) {
   return failed.length === 0;
 }
 
+/**
+ * Restore test for a backup of an ALREADY MIGRATED database (Stage 2 applied,
+ * attendance not yet): every table round-trips byte for byte, the archive lists
+ * the same objects and the read-only scheduling verifier passes.
+ */
+async function restoreCurrent(dump) {
+  if (!restore(dump)) return;
+  const db = "iosis_restore_test";
+  const rt = path.join(TEST_ROOT, "roundtrip.dump");
+  rmSync(rt, { force: true });
+  const { pw } = localUrl(db, LOCAL_ADMIN_ROLE);
+  const d = spawnSync(tool("pg_dump"), [...connArgs(db, LOCAL_ADMIN_ROLE), "--schema", "public", "--format", "custom", "--no-password", "--file", rt], { env: pgEnv(pw), encoding: "utf8" });
+  if (d.status !== 0) fail(redact(d.stderr, secrets()));
+  const a = new Set(listToc(dump).map(tocDescriptor));
+  const b = new Set(listToc(rt).map(tocDescriptor));
+  const differing = [...[...a].filter((x) => !b.has(x)), ...[...b].filter((x) => !a.has(x))];
+  const fa = await dataFingerprint(dump);
+  const fb = await dataFingerprint(rt);
+  rmSync(rt, { force: true });
+  let ok = differing.length === 0 && Object.keys(fa).length > 0;
+  console.log(`${differing.length === 0 ? "PASS" : "FAIL"}  same table-of-contents objects${differing.length ? `: ${differing.join(" | ")}` : ""}`);
+  for (const t of new Set([...Object.keys(fa), ...Object.keys(fb)])) {
+    const same = fa[t]?.rows === fb[t]?.rows && fa[t]?.sha256 === fb[t]?.sha256;
+    ok &&= same;
+    console.log(`${same ? "PASS" : "FAIL"}  ${t}: ${fa[t]?.rows} rows, data identical`);
+  }
+  const { runSchedulingChecks } = await import("./verify-db-scheduling.mjs");
+  ok = (await withLocalClient(db, (url) => runSchedulingChecks(url))) && ok;
+  console.log(`RESULT:   restore test ${ok ? "PASSED" : "FAILED"}`);
+  if (!ok) process.exitCode = 1;
+}
+
 // ---------------------------------------------------------------- Prisma and SQL files
 function prisma(args, db, input) {
   const { url } = localUrl(db, LOCAL_APP_ROLE);
@@ -560,6 +593,7 @@ async function main() {
       if (restore(args.dump)) await verifyRestore(args.dump);
       return;
     case "verify-restore": return verifyRestore(args.dump);
+    case "restore-current": return restoreCurrent(args.dump);
     case "clone": {
       const from = args.from ?? "iosis_restore_test";
       recreateDatabase(requireTestDb(args.to), requireTestDb(from));

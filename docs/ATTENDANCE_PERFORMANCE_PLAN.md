@@ -1,6 +1,14 @@
 # Attendance & Performance: implementation plan
 
-**Status (2026-12-13): proposed, awaiting approval.** No schema change and no Attendance code exists yet.
+**Status (2026-12-13): approved. Package 1 (migration files and local rehearsal) is complete and waits for SQL
+approval; no Supabase database is migrated.** The implementation clarifications refine two decisions of §9:
+
+- **Decision 2:** `Assignment.withdrawal` is nullable instead of default false. NULL means not declined, or
+  declined before the column existed. Nothing is backfilled, so an old decline is never silently reported as an
+  initial one.
+- **Decision 8:** actual travel is stored as it was travelled, not forced to zero. A journey is excluded from
+  the person's hours only where it overlaps their **confirmed** transport attendance. A planned cover removes
+  nothing when the transport assignment was not performed or has no record.
 
 The approved design is [SCHEDULING_DESIGN.md](SCHEDULING_DESIGN.md) §20 (attendance), §5-§6 (lifecycle), §14
 (permissions) and §15 (lock order). This plan applies it and lists what it does not settle (§9).
@@ -36,7 +44,7 @@ next stage and is planned separately.
 | `WorkReport` | assignment, submitter, version, status, actual start and end, breaks, travel before and after, working minutes, comment, reviewer, review time, return code and comment |
 | `AttendanceRecord` | one per assignment: outcome, source, source report, actual times, breaks, travel, working minutes, confirmer, version |
 | `AttendanceRevision` | record, revision number, full snapshot, correction reason and comment, actor, time |
-| `Assignment.withdrawal` | new flag, default false (decision 2) |
+| `Assignment.withdrawal` | new nullable flag (decision 2) |
 
 Fields follow design §20.2. Working minutes are always computed by the server:
 `end − start − breaks + travel before + travel after`.

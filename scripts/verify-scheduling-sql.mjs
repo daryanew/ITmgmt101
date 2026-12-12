@@ -26,6 +26,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerHooks } from "node:module";
+import * as att from "./lib/attendance-db-inventory.mjs";
 import * as inv from "./lib/scheduling-db-inventory.mjs";
 
 registerHooks({
@@ -43,6 +44,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SQL_DIR = path.join(ROOT, "prisma", "sql", "scheduling");
 /** Stage 0-1 checkpoint: the schema before Stage 2. */
 const BASE_COMMIT = "b8427253ef024635bf925ddae7180f84e4887597";
+/** The schema before the attendance migrations (the plan commit). */
+const ATTENDANCE_BASE_COMMIT = "c252141";
 const DUMMY_URL = "postgresql://offline:offline@127.0.0.1:1/offline";
 
 const results = [];
@@ -103,25 +106,31 @@ const codeRollback = stripComments(files.rollback);
 // ---------------------------------------------------------------------------
 const temp = mkdtempSync(path.join(tmpdir(), "iosis-sched-"));
 let diff = "";
+let attendanceDiff = "";
+let schedulingSchema = "";
 try {
   const base = spawnSync("git", ["show", `${BASE_COMMIT}:prisma/schema.prisma`], { cwd: ROOT, encoding: "utf8" });
   check("diff", "base schema readable from the Stage 0-1 checkpoint", base.status === 0, base.stderr);
   const basePath = path.join(temp, "base.prisma");
   writeFileSync(basePath, base.stdout);
   const env = { ...process.env, DATABASE_URL: DUMMY_URL, DIRECT_URL: DUMMY_URL, PRISMA_HIDE_UPDATE_MESSAGE: "1" };
-  const r = spawnSync(
-    process.execPath,
-    [
-      path.join(ROOT, "node_modules", "prisma", "build", "index.js"),
-      "migrate", "diff",
-      "--from-schema-datamodel", basePath,
-      "--to-schema-datamodel", path.join(ROOT, "prisma", "schema.prisma"),
-      "--script",
-    ],
-    { cwd: ROOT, env, encoding: "utf8" },
-  );
+  const migrateDiff = (from, to) =>
+    spawnSync(
+      process.execPath,
+      [path.join(ROOT, "node_modules", "prisma", "build", "index.js"), "migrate", "diff", "--from-schema-datamodel", from, "--to-schema-datamodel", to, "--script"],
+      { cwd: ROOT, env, encoding: "utf8" },
+    );
+  const middle = spawnSync("git", ["show", `${ATTENDANCE_BASE_COMMIT}:prisma/schema.prisma`], { cwd: ROOT, encoding: "utf8" });
+  check("diff", "schema before the attendance migrations readable", middle.status === 0, middle.stderr);
+  const middlePath = path.join(temp, "scheduling.prisma");
+  writeFileSync(middlePath, middle.stdout);
+  schedulingSchema = middle.stdout;
+  const r = migrateDiff(basePath, middlePath);
   check("diff", "offline prisma migrate diff succeeded", r.status === 0, r.stderr);
   diff = r.stdout ?? "";
+  const later = migrateDiff(middlePath, path.join(ROOT, "prisma", "schema.prisma"));
+  check("attendance", "offline prisma migrate diff succeeded", later.status === 0, later.stderr);
+  attendanceDiff = later.stdout ?? "";
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }
@@ -165,8 +174,8 @@ for (const [name, labels] of Object.entries(inv.NEW_ENUMS)) {
   check("enum", `${name}: inventory = generated Prisma enum`, eq(labels, Object.values($Enums[name] ?? {})));
   check("enum", `${name}: inventory = Stage 1 literals`, eq(labels, stage1Map[name]));
 }
-check("enum", "AssignmentStatus: generated Prisma enum has CANCELLED", eq(Object.values($Enums.AssignmentStatus), inv.ASSIGNMENT_STATUS_AFTER));
-check("enum", "AssignmentStatus: Stage 1 progress literals match", eq(stage1.SCHEDULING_PROGRESS_STATUSES, inv.ASSIGNMENT_STATUS_AFTER));
+check("enum", "AssignmentStatus: generated Prisma enum", eq(Object.values($Enums.AssignmentStatus), att.STATUS_AFTER_004));
+check("enum", "AssignmentStatus: progress literals match", eq(stage1.SCHEDULING_PROGRESS_STATUSES, att.STATUS_AFTER_004));
 const legacyTypes = await import("../src/lib/operations-types.ts");
 check("enum", "legacy assignmentStatuses still TODO/IN_PROGRESS/DONE (CANCELLED not exposed)", eq(legacyTypes.assignmentStatuses, inv.ASSIGNMENT_STATUS_BEFORE));
 
@@ -292,11 +301,54 @@ check("rollback", "rollback is one transaction", sRollback.filter((s) => s === "
 // ---------------------------------------------------------------------------
 // 4. Scope: deferred features absent
 // ---------------------------------------------------------------------------
-const schemaCode = files.schema.split(/\r?\n/).map((line) => line.replace(/\/\/.*$/, "")).join("\n");
+const schemaCode = schedulingSchema.split(/\r?\n/).map((line) => line.replace(/\/\/.*$/, "")).join("\n");
 for (const word of ["model Event ", "eventId", "NOT_PERFORMED", "AttendanceRecord", "AttendanceRevision", "SchedulingOverrideRevocation", "AcceptanceOverrideUse", "withdrawnAt"]) {
-  check("scope", `schema and 002 have no ${word.trim()} (comments excluded)`, !schemaCode.includes(word) && !code002.includes(word));
+  check("scope", `the Stage 2 schema and 002 have no ${word.trim()} (comments excluded)`, !schemaCode.includes(word) && !code002.includes(word));
 }
 check("scope", "no secrets in the SQL files", !/postgres(ql)?:\/\/|supabase\.co|pooler\.supabase|password\s*=/i.test(files.f001 + files.f002 + files.f003 + files.rollback));
+
+// ---------------------------------------------------------------------------
+// 5. Attendance migrations 004-006 and the compensation of 005
+// ---------------------------------------------------------------------------
+{
+  const [f004, f005, f006] = att.ATTENDANCE_MIGRATION_FILES.map((f) => read(SQL_DIR, f));
+  const fRollback = read(SQL_DIR, ...att.ATTENDANCE_ROLLBACK_FILE.split("/"));
+  const [s004, s005, s006, sBack] = [f004, f005, f006, fRollback].map(statements);
+  const [c004, c005, c006, cBack] = [f004, f005, f006, fRollback].map(stripComments);
+  const parts = statements(attendanceDiff);
+  const addValue = squash(`ALTER TYPE "AssignmentStatus" ADD VALUE 'NOT_PERFORMED';`);
+  check("attendance", "diff has no destructive statement", parts.every((s) => !DESTRUCTIVE.test(noStrings(s))));
+  check("attendance", "004 adds the value the diff asks for", parts.includes(addValue) && s004.includes(squash(`ALTER TYPE public."AssignmentStatus" ADD VALUE 'NOT_PERFORMED' AFTER 'CANCELLED';`)));
+  const missing = parts.filter((s) => s !== addValue && !s005.includes(s));
+  check("attendance", "every other diff statement appears verbatim in 005", missing.length === 0, missing.slice(0, 3).join(" | "));
+  const shaped = s005.filter((s) => /^(CREATE TYPE|CREATE TABLE "|CREATE (UNIQUE )?INDEX "[^"]+(_idx|_key)" ON "|ALTER TABLE "[^"]+" ADD CONSTRAINT "[^"]+_fkey"|ALTER TABLE "Assignment" ADD COLUMN)/.test(s));
+  check("attendance", "005 has no Prisma-managed statement beyond the diff", shaped.every((s) => parts.includes(s)));
+  for (const [name, labels] of Object.entries(att.ATTENDANCE_ENUMS)) {
+    check("attendance", `${name}: inventory = generated enum`, eq(labels, Object.values($Enums[name] ?? {})));
+  }
+  for (const name of Object.values(att.ATTENDANCE_CHECKS).flat()) {
+    check("attendance", `${name} created, asserted and verified`, c005.includes(`"${name}" CHECK`) && c005.includes(`.${name}'`) && c006.includes(`.${name}'`));
+  }
+  for (const [table, name] of att.ATTENDANCE_FOREIGN_KEYS) {
+    check("attendance", `${name}: RESTRICT and verified`, new RegExp(`ADD CONSTRAINT "${name}" FOREIGN KEY .* ON DELETE RESTRICT ON UPDATE RESTRICT;`).test(c005) && c006.includes(`'${table}.${name}'`));
+  }
+  for (const [, name] of att.ATTENDANCE_INDEXES) check("attendance", `${name} created and verified`, c005.includes(`INDEX "${name}"`) && c006.includes(`'${name}'`));
+  for (const table of att.ATTENDANCE_TABLES) {
+    check("attendance", `005 secures ${table}`, s005.includes(`ALTER TABLE public."${table}" ENABLE ROW LEVEL SECURITY;`) && s005.includes(`REVOKE ALL ON TABLE public."${table}" FROM anon, authenticated, service_role, PUBLIC;`));
+  }
+  const replaced = s005.filter((s) => DESTRUCTIVE.test(noStrings(s)) && !s.startsWith("CREATE TEMP") && !s.startsWith("DO $"));
+  check("attendance", "005 drops only the two objects it replaces", eq(replaced, ['ALTER TABLE public."Assignment" DROP CONSTRAINT "Assignment_lifecycle_chk";', 'DROP INDEX public."Assignment_active_team_lead";']), replaced.join(" | "));
+  for (const [label, code, stmts] of [["004", c004, s004], ["005", c005, s005]]) {
+    check("attendance", `${label}: one transaction with timeouts`, stmts.filter((s) => s === "BEGIN;").length === 1 && stmts.at(-1) === "COMMIT;" && /SET LOCAL lock_timeout/.test(code) && /SET LOCAL statement_timeout/.test(code));
+    check("attendance", `${label}: no GRANT, CASCADE, IF EXISTS, policy or RLS switch-off`, !/\bGRANT\b|\bCASCADE\b|CREATE POLICY|DISABLE ROW LEVEL SECURITY|FORCE ROW LEVEL SECURITY/i.test(noStrings(code)) && !DDL_IF_EXISTS.test(noStrings(code)));
+  }
+  check("attendance", "006 is read only and ends with ROLLBACK", s006[0] === "BEGIN TRANSACTION READ ONLY;" && s006.at(-1) === "ROLLBACK;");
+  check("attendance", "compensation needs confirmation and refuses used objects", /iosis\.confirm_compensate_005/.test(cBack) && /restore from backup instead/.test(cBack) && /contain attendance data/.test(cBack));
+  check("attendance", "compensation never grants, cascades or disables RLS", !/\bGRANT\b|\bCASCADE\b|DISABLE ROW LEVEL SECURITY/i.test(cBack) && sBack.at(-1) === "COMMIT;");
+  const stage2Index = s002.find((s) => s.startsWith('CREATE UNIQUE INDEX "Assignment_active_team_lead"'));
+  check("attendance", "compensation restores the Team Lead index of 002 verbatim", sBack.includes(stage2Index));
+  check("attendance", "no secrets in the files", !/postgres(ql)?:\/\/|supabase\.co|pooler\.supabase|password\s*=/i.test(f004 + f005 + f006 + fRollback));
+}
 
 const failed = results.filter((r) => !r.ok);
 for (const r of results) console.log(`${r.ok ? "PASS" : "FAIL"}  [${r.area}] ${r.name}${r.ok || !r.detail ? "" : `  (${r.detail})`}`);
