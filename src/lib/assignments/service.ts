@@ -1,17 +1,18 @@
-// Assignment service. API routes and server pages call these functions, so
-// authorization, status rules and audit logging live in one place.
-//
-// - Permissions come from src/lib/auth/permissions.ts (deny by default).
-// - Record ownership (the assignee) is always read from the database.
-// - Every change and its audit record are written in one transaction.
-// - Deactivating an employee never cancels or deletes their assignments.
 
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
-import { AuthorizationError, authorizationErrorResponse, recordAudit, type AuthenticatedUser } from "@/lib/auth/authorize";
+import {
+  AuthorizationError,
+  authorizationErrorResponse,
+  recordAudit,
+  type AuthenticatedUser,
+} from "@/lib/auth/authorize";
 import { canAccessRecord, hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/prisma";
-import { assignmentStatuses, type AssignmentStatus } from "@/lib/operations-types";
+import {
+  assignmentStatuses,
+  type AssignmentStatus,
+} from "@/lib/operations-types";
 import {
   isAllowedTransition,
   type AssignmentCreateInput,
@@ -19,11 +20,13 @@ import {
   type AssignmentStatusInput,
 } from "./validation";
 
-const TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
+const TRANSACTION_OPTIONS = {
+  maxWait: 10_000,
+  timeout: 20_000,
+};
 
 type Viewer = Pick<AuthenticatedUser, "id" | "role">;
 
-/** Business-rule failure (bad request, missing record, conflict). */
 export class AssignmentOperationError extends Error {
   readonly status: 400 | 404 | 409;
 
@@ -35,11 +38,12 @@ export class AssignmentOperationError extends Error {
 }
 
 function forbidden(): never {
-  throw new AuthorizationError(403, "You do not have permission to do this.");
+  throw new AuthorizationError(
+    403,
+    "You do not have permission to do this.",
+  );
 }
 
-// Same response shape as before the integration (all Assignment columns plus a
-// small assignee object), so existing clients keep working.
 const ASSIGNMENT_SELECT = {
   id: true,
   title: true,
@@ -50,56 +54,86 @@ const ASSIGNMENT_SELECT = {
   createdById: true,
   createdAt: true,
   updatedAt: true,
-  assignee: { select: { id: true, displayName: true, isActive: true } },
+  responseStatus: true,
+  declineReason: true,
+  declineComment: true,
+  respondedAt: true,
+  assignee: {
+    select: {
+      id: true,
+      displayName: true,
+      isActive: true,
+    },
+  },
 } satisfies Prisma.AssignmentSelect;
 
-export type AssignmentRow = Prisma.AssignmentGetPayload<{ select: typeof ASSIGNMENT_SELECT }>;
+export type AssignmentRow = Prisma.AssignmentGetPayload<{
+  select: typeof ASSIGNMENT_SELECT;
+}>;
 
-/**
- * Managers (`assignments.view_all`) see every assignment and may filter by
- * assignee; workers (`assignments.view_own`) only ever see their own.
- */
-export async function listAssignments(viewer: Viewer, filters: AssignmentListFilters): Promise<AssignmentRow[]> {
+export async function listAssignments(
+  viewer: Viewer,
+  filters: AssignmentListFilters,
+): Promise<AssignmentRow[]> {
   const where: Prisma.AssignmentWhereInput = {};
+
   if (hasPermission(viewer.role, "assignments.view_all")) {
-    if (filters.assigneeId) where.assigneeId = filters.assigneeId;
+    if (filters.assigneeId) {
+      where.assigneeId = filters.assigneeId;
+    }
   } else if (hasPermission(viewer.role, "assignments.view_own")) {
     where.assigneeId = viewer.id;
   } else {
     forbidden();
   }
-  if (filters.status) where.status = filters.status;
+
+  if (filters.status) {
+    where.status = filters.status;
+  }
 
   return prisma.assignment.findMany({
     where,
     select: ASSIGNMENT_SELECT,
-    orderBy: [{ status: "asc" }, { dueAt: "asc" }, { createdAt: "desc" }],
+    orderBy: [
+      { status: "asc" },
+      { dueAt: "asc" },
+      { createdAt: "desc" },
+    ],
   });
 }
 
-/**
- * Creates an assignment for an active WORKER.
- *
- * The assignee and the creator rows are locked FOR SHARE, in ID order, before
- * anything else:
- *  - a concurrent deactivation (setEmployeeActive locks User rows FOR UPDATE)
- *    cannot slip in between the "is active" check and the insert;
- *  - both transactions take their row locks in the same global order (by ID),
- *    so they cannot deadlock. (The insert's foreign-key checks would otherwise
- *    lock the creator row later, out of order.)
- */
-export async function createAssignment(actor: Viewer, input: AssignmentCreateInput): Promise<AssignmentRow> {
-  if (!hasPermission(actor.role, "assignments.manage")) forbidden();
+export async function createAssignment(
+  actor: Viewer,
+  input: AssignmentCreateInput,
+): Promise<AssignmentRow> {
+  if (!hasPermission(actor.role, "assignments.manage")) {
+    forbidden();
+  }
 
   return prisma.$transaction(async (tx) => {
-    const locked = await tx.$queryRaw<{ id: string; role: string; isActive: boolean }[]>`
-      SELECT id, role::text AS role, "isActive" FROM "User"
-       WHERE id = ${input.assigneeId} OR id = ${actor.id}
-       ORDER BY id
-         FOR SHARE`;
-    const assignee = locked.find((row) => row.id === input.assigneeId);
-    if (!assignee || assignee.role !== "WORKER" || !assignee.isActive) {
-      throw new AssignmentOperationError(400, "Choose an active team member.");
+    const locked = await tx.$queryRaw<
+      { id: string; role: string; isActive: boolean }[]
+    >`
+      SELECT id, role::text AS role, "isActive"
+      FROM "User"
+      WHERE id = ${input.assigneeId} OR id = ${actor.id}
+      ORDER BY id
+      FOR SHARE
+    `;
+
+    const assignee = locked.find(
+      (row) => row.id === input.assigneeId,
+    );
+
+    if (
+      !assignee ||
+      assignee.role !== "WORKER" ||
+      !assignee.isActive
+    ) {
+      throw new AssignmentOperationError(
+        400,
+        "Choose an active team member.",
+      );
     }
 
     const created = await tx.assignment.create({
@@ -109,6 +143,7 @@ export async function createAssignment(actor: Viewer, input: AssignmentCreateInp
         dueAt: input.dueAt,
         assigneeId: assignee.id,
         createdById: actor.id,
+        responseStatus: "PENDING",
       },
       select: ASSIGNMENT_SELECT,
     });
@@ -117,47 +152,93 @@ export async function createAssignment(actor: Viewer, input: AssignmentCreateInp
       action: "assignment.create",
       entityType: "Assignment",
       entityId: created.id,
-      metadata: { assigneeId: assignee.id, status: created.status, dueAt: created.dueAt?.toISOString() ?? null },
+      metadata: {
+        assigneeId: assignee.id,
+        status: created.status,
+        dueAt: created.dueAt?.toISOString() ?? null,
+      },
     });
+
     return created;
   }, TRANSACTION_OPTIONS);
 }
 
-/**
- * Changes an assignment's progress status.
- *  - The row is locked (FOR UPDATE), so concurrent updates are applied one at a time.
- *  - If the client sends `expectedStatus` and it no longer matches, the update is
- *    rejected as stale (409) instead of overwriting someone else's change.
- *  - Setting the current status again is an idempotent no-op (no audit record).
- */
 export async function updateAssignmentStatus(
   actor: Viewer,
   assignmentId: string,
   input: AssignmentStatusInput,
 ): Promise<{ assignment: AssignmentRow; changed: boolean }> {
   return prisma.$transaction(async (tx) => {
-    const locked = await tx.$queryRaw<{ id: string; assigneeId: string; status: AssignmentStatus }[]>`
-      SELECT id, "assigneeId", status::text AS status FROM "Assignment" WHERE id = ${assignmentId} FOR UPDATE`;
-    const current = locked[0];
-    if (!current) {
-      // Do not reveal whether an ID exists to someone who could not change it anyway.
-      if (!hasPermission(actor.role, "assignments.view_all") && !hasPermission(actor.role, "assignments.view_own")) forbidden();
-      throw new AssignmentOperationError(404, "Assignment not found.");
-    }
-    if (!canAccessRecord(actor, "assignment", "updateStatus", current.assigneeId)) forbidden();
+    const locked = await tx.$queryRaw<
+      { id: string; assigneeId: string; status: AssignmentStatus }[]
+    >`
+      SELECT id, "assigneeId", status::text AS status
+      FROM "Assignment"
+      WHERE id = ${assignmentId}
+      FOR UPDATE
+    `;
 
-    if (input.expectedStatus && input.expectedStatus !== current.status && input.status !== current.status) {
-      throw new AssignmentOperationError(409, "This assignment was updated by someone else. Reload and try again.");
+    const current = locked[0];
+
+    if (!current) {
+      if (
+        !hasPermission(actor.role, "assignments.view_all") &&
+        !hasPermission(actor.role, "assignments.view_own")
+      ) {
+        forbidden();
+      }
+
+      throw new AssignmentOperationError(
+        404,
+        "Assignment not found.",
+      );
+    }
+
+    if (
+      !canAccessRecord(
+        actor,
+        "assignment",
+        "updateStatus",
+        current.assigneeId,
+      )
+    ) {
+      forbidden();
+    }
+
+    if (
+      input.expectedStatus &&
+      input.expectedStatus !== current.status &&
+      input.status !== current.status
+    ) {
+      throw new AssignmentOperationError(
+        409,
+        "This assignment was updated by someone else. Reload and try again.",
+      );
     }
 
     if (input.status === current.status) {
-      const unchanged = await tx.assignment.findUniqueOrThrow({ where: { id: current.id }, select: ASSIGNMENT_SELECT });
+      const unchanged = await tx.assignment.findUniqueOrThrow({
+        where: { id: current.id },
+        select: ASSIGNMENT_SELECT,
+      });
+
       return { assignment: unchanged, changed: false };
     }
 
-    const isManager = hasPermission(actor.role, "assignments.manage");
-    if (!isAllowedTransition(current.status, input.status, { isManager })) {
-      throw new AssignmentOperationError(400, `Status cannot change from ${current.status} to ${input.status}.`);
+    const isManager = hasPermission(
+      actor.role,
+      "assignments.manage",
+    );
+
+    if (
+      !isAllowedTransition(current.status, input.status, {
+        isManager,
+      })
+    ) {
+      throw new AssignmentOperationError(
+        400,
+        `Status cannot change from ${current.status} to ${input.status}.`,
+      );
     }
 
     const updated = await tx.assignment.update({
@@ -165,44 +246,339 @@ export async function updateAssignmentStatus(
       data: { status: input.status },
       select: ASSIGNMENT_SELECT,
     });
+
     await recordAudit(tx, actor, {
       action: "assignment.status_change",
       entityType: "Assignment",
       entityId: current.id,
-      metadata: { from: current.status, to: input.status },
+      metadata: {
+        from: current.status,
+        to: input.status,
+      },
     });
+
     return { assignment: updated, changed: true };
   }, TRANSACTION_OPTIONS);
 }
 
-export type AssignmentSummary = Record<AssignmentStatus, number> & { total: number };
+export type AssignmentSummary =
+  Record<AssignmentStatus, number> & { total: number };
 
-/**
- * Counts of one employee's assignments by status. Managers: any employee;
- * workers: only themselves. These are task counts, not a workload measure.
- */
-export async function getAssignmentSummary(viewer: Viewer, userId: string): Promise<AssignmentSummary | null> {
-  if (!canAccessRecord(viewer, "assignment", "read", userId)) return null;
+export async function getAssignmentSummary(
+  viewer: Viewer,
+  userId: string,
+): Promise<AssignmentSummary | null> {
+  if (!canAccessRecord(viewer, "assignment", "read", userId)) {
+    return null;
+  }
+
   const groups = await prisma.assignment.groupBy({
     by: ["status"],
     where: { assigneeId: userId },
     _count: { _all: true },
   });
-  const summary = Object.fromEntries(assignmentStatuses.map((status) => [status, 0])) as AssignmentSummary;
+
+  const summary = Object.fromEntries(
+    assignmentStatuses.map((status) => [status, 0]),
+  ) as AssignmentSummary;
+
   summary.total = 0;
+
   for (const group of groups) {
     summary[group.status] = group._count._all;
     summary.total += group._count._all;
   }
+
   return summary;
 }
 
-/** Maps authorization and business-rule errors to JSON responses; null for anything else. */
-export function assignmentErrorResponse(error: unknown): NextResponse | null {
+export function assignmentErrorResponse(
+  error: unknown,
+): NextResponse | null {
   const denied = authorizationErrorResponse(error);
+
   if (denied) return denied;
+
   if (error instanceof AssignmentOperationError) {
-    return NextResponse.json({ error: error.message }, { status: error.status });
+    return NextResponse.json(
+      { error: error.message },
+      { status: error.status },
+    );
   }
+
   return null;
+}
+
+export type AssignmentResponseInput = {
+  response: "ACCEPTED" | "DECLINED";
+  reasonCode?:
+    | "SCHEDULE_CONFLICT"
+    | "ILLNESS"
+    | "PERSONAL"
+    | "LACKS_SKILL"
+    | "TRAVEL"
+    | "OTHER";
+  comment?: string;
+};
+
+export async function respondToAssignment(
+  actor: Viewer,
+  assignmentId: string,
+  input: AssignmentResponseInput,
+): Promise<AssignmentRow> {
+  return prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<
+      {
+        id: string;
+        assigneeId: string;
+        responseStatus: string;
+      }[]
+    >`
+      SELECT
+        id,
+        "assigneeId",
+        "responseStatus"::text AS "responseStatus"
+      FROM "Assignment"
+      WHERE id = ${assignmentId}
+      FOR UPDATE
+    `;
+
+    const current = locked[0];
+
+    if (!current) {
+      throw new AssignmentOperationError(
+        404,
+        "Assignment not found.",
+      );
+    }
+
+    if (
+      !canAccessRecord(
+        actor,
+        "assignment",
+        "respond",
+        current.assigneeId,
+      )
+    ) {
+      throw new AuthorizationError(
+        403,
+        "You cannot respond to this assignment.",
+      );
+    }
+
+    if (current.responseStatus !== "PENDING") {
+      if (current.responseStatus === input.response) {
+        return tx.assignment.findUniqueOrThrow({
+          where: { id: assignmentId },
+          select: ASSIGNMENT_SELECT,
+        });
+      }
+
+      throw new AssignmentOperationError(
+        409,
+        "This assignment is no longer awaiting a response.",
+      );
+    }
+
+    if (input.response === "DECLINED" && !input.reasonCode) {
+      throw new AssignmentOperationError(
+        400,
+        "A decline reason is required.",
+      );
+    }
+
+    if (
+      input.reasonCode === "OTHER" &&
+      !input.comment?.trim()
+    ) {
+      throw new AssignmentOperationError(
+        400,
+        "Please provide a comment for the OTHER reason.",
+      );
+    }
+
+    if (input.comment && input.comment.length > 500) {
+      throw new AssignmentOperationError(
+        400,
+        "The comment cannot exceed 500 characters.",
+      );
+    }
+
+    const updated = await tx.assignment.update({
+      where: { id: assignmentId },
+      data: {
+        responseStatus: input.response,
+        declineReason:
+          input.response === "DECLINED"
+            ? input.reasonCode
+            : null,
+        declineComment:
+          input.response === "DECLINED"
+            ? input.comment?.trim() || null
+            : null,
+        respondedAt: new Date(),
+      },
+      select: ASSIGNMENT_SELECT,
+    });
+
+    await recordAudit(tx, actor, {
+      action:
+        input.response === "ACCEPTED"
+          ? "ASSIGNMENT_ACCEPTED"
+          : "ASSIGNMENT_DECLINED",
+      entityType: "Assignment",
+      entityId: assignmentId,
+      metadata: {
+        response: input.response,
+        reasonCode: input.reasonCode ?? null,
+        comment: input.comment?.trim() || null,
+      },
+    });
+
+    return updated;
+  }, TRANSACTION_OPTIONS);
+}
+
+/**
+ * Updates assignment details. Only managers with assignments.manage
+ * permission can edit assignments.
+ *
+ * Reassigning a task resets its employee response to PENDING.
+ */
+export async function updateAssignment(
+  actor: Viewer,
+  assignmentId: string,
+  input: AssignmentCreateInput,
+): Promise<{
+  assignment: AssignmentRow;
+  changed: boolean;
+  assigneeChanged: boolean;
+}> {
+  if (!hasPermission(actor.role, "assignments.manage")) {
+    forbidden();
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<
+      { id: string; assigneeId: string }[]
+    >`
+      SELECT id, "assigneeId"
+      FROM "Assignment"
+      WHERE id = ${assignmentId}
+      FOR UPDATE
+    `;
+
+    const current = locked[0];
+
+    if (!current) {
+      throw new AssignmentOperationError(
+        404,
+        "Assignment not found.",
+      );
+    }
+
+    const assigneeRows = await tx.$queryRaw<
+      { id: string; role: string; isActive: boolean }[]
+    >`
+      SELECT id, role::text AS role, "isActive"
+      FROM "User"
+      WHERE id = ${input.assigneeId}
+      FOR SHARE
+    `;
+
+    const newAssignee = assigneeRows[0];
+
+    if (
+      !newAssignee ||
+      newAssignee.role !== "WORKER" ||
+      !newAssignee.isActive
+    ) {
+      throw new AssignmentOperationError(
+        400,
+        "Choose an active team member.",
+      );
+    }
+
+    const assigneeChanged =
+      current.assigneeId !== input.assigneeId;
+
+    const previous = await tx.assignment.findUniqueOrThrow({
+      where: { id: assignmentId },
+      select: {
+        title: true,
+        description: true,
+        dueAt: true,
+        assigneeId: true,
+      },
+    });
+
+    const changed =
+      previous.title !== input.title ||
+      previous.description !== input.description ||
+      previous.assigneeId !== input.assigneeId ||
+      previous.dueAt?.getTime() !== input.dueAt?.getTime();
+
+    if (!changed) {
+      return {
+        assignment: await tx.assignment.findUniqueOrThrow({
+          where: { id: assignmentId },
+          select: ASSIGNMENT_SELECT,
+        }),
+        changed: false,
+        assigneeChanged: false,
+      };
+    }
+
+    const updated = await tx.assignment.update({
+      where: { id: assignmentId },
+      data: {
+        title: input.title,
+        description: input.description,
+        dueAt: input.dueAt,
+        assigneeId: input.assigneeId,
+        ...(assigneeChanged
+          ? {
+              responseStatus: "PENDING",
+              declineReason: null,
+              declineComment: null,
+              respondedAt: null,
+            }
+          : {}),
+      },
+      select: ASSIGNMENT_SELECT,
+    });
+
+    await recordAudit(tx, actor, {
+      action: "assignment.update",
+      entityType: "Assignment",
+      entityId: assignmentId,
+      metadata: {
+        changes: {
+          title: {
+            from: previous.title,
+            to: input.title,
+          },
+          description: {
+            from: previous.description,
+            to: input.description,
+          },
+          dueAt: {
+            from: previous.dueAt?.toISOString() ?? null,
+            to: input.dueAt?.toISOString() ?? null,
+          },
+          assigneeId: {
+            from: previous.assigneeId,
+            to: input.assigneeId,
+          },
+        },
+        assigneeChanged,
+      },
+    });
+
+    return {
+      assignment: updated,
+      changed: true,
+      assigneeChanged,
+    };
+  }, TRANSACTION_OPTIONS);
 }

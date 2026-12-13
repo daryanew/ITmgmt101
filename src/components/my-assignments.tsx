@@ -12,6 +12,7 @@ const statusLabels: Record<AssignmentStatus, string> = {
   TODO: "To do",
   IN_PROGRESS: "In progress",
   DONE: "Done",
+  CANCELLED: "Cancelled",
 };
 
 async function getError(response: Response, fallback: string) {
