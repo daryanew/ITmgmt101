@@ -155,7 +155,8 @@ async function loadWorkSummary(eventId: string) {
   }
   const reportsAwaitingReview = await prisma.workReport.count({ where: { status: "SUBMITTED", assignment: { is: { shift: { is: { eventId } } } } } });
   return {
-    people: people.size,
+    // Someone who only declined is not involved.
+    people: [...people.values()].filter((p) => p.facts.some((f) => f.response !== "DECLINED")).length,
     hours: {
       plannedMs: hours.plannedMs,
       confirmedPlannedMs: hours.confirmedPlannedMs,

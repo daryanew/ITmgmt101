@@ -75,6 +75,14 @@ function Loaded({ shift, activeCount, rows, coverage }: LoadedProps) {
         <Panel title="Details">
           <Facts
             items={[
+              shift.event
+                ? [
+                    "Event",
+                    <Link className="text-link" href={`/events/${shift.event.id}`} key="event">
+                      {shift.event.name}
+                    </Link>,
+                  ]
+                : null,
               ["Location", shift.locationLabel ?? "Not set"],
               ["Kind", label(shift.kind)],
               ["Complexity", label(shift.complexity)],

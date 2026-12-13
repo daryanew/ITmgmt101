@@ -11,7 +11,7 @@ import { EmployeeAttendancePanel, ReportsToSend } from "@/components/scheduling/
 import { DeclineDialog, sendAccept } from "@/components/scheduling/respond-dialogs";
 import { api } from "@/lib/client/api";
 import { formatDuration, formatRange, formatTime, label, startOfDay, today, wallTime } from "@/lib/client/format";
-import type { CrewMember, OwnAssignment, OwnAssignmentDetail, OwnDetails, OwnSchedule, TravelCover } from "@/lib/client/types";
+import type { CrewMember, OwnAssignment, OwnAssignmentDetail, OwnDetails, OwnEvent, OwnSchedule, TravelCover } from "@/lib/client/types";
 import { specializationLabel } from "@/lib/employees/specializations";
 
 const COVER = { CONFIRMED: "Transport confirmed", UNCONFIRMED: "Transport not yet confirmed", INVALID: "Transport needs checking: ask a manager" } as const;
@@ -33,7 +33,15 @@ function Notes({ assignment: a, details }: { assignment: OwnAssignment; details:
           Now: {formatRange(a.plannedStartAt, a.plannedEndAt)}
         </p>
       )}
+      {details?.event?.status === "CANCELLED" && details.event.stillExpected && (
+        <p className="note-box">
+          <strong>The event was cancelled, but this shift still goes ahead.</strong>{" "}
+          {a.responseStatus === "ACCEPTED" ? "You are still expected." : "Please answer."}
+        </p>
+      )}
       <span className="row">
+        {details?.event?.status === "CANCELLED" && <Flag tone="bad">Event cancelled</Flag>}
+        {details?.event?.status === "DRAFT" && <Flag>Event not confirmed yet</Flag>}
         {a.shift.status === "CANCELLED" && <Flag tone="bad">Shift cancelled</Flag>}
         {a.isTeamLead && <Flag tone="info">You are Team Lead</Flag>}
         {states.includes("INVALID") && <Flag tone="bad">{COVER.INVALID}</Flag>}
@@ -129,6 +137,7 @@ export function AssignmentCard({ assignment: a, details, action }: { assignment:
         {formatRange(a.plannedStartAt, a.plannedEndAt)}
         {a.shift.locationLabel && ` · ${a.shift.locationLabel}`}
       </p>
+      {details?.event && <p>Event: {details.event.name}</p>}
       {a.dutySpecialization && <p className="muted">{specializationLabel(a.dutySpecialization)}</p>}
       <Notes assignment={a} details={details} />
       {action && details && <Buttons action={action} assignment={a} details={details} />}
@@ -270,6 +279,27 @@ function Crew({ shiftId }: { shiftId: string }) {
   );
 }
 
+/** What an employee may know about the event of their assignment. */
+function EventFacts({ event }: { event: OwnEvent }) {
+  return (
+    <Panel title="Event">
+      <Facts
+        items={[
+          ["Name", event.name],
+          ["Type", label(event.type)],
+          ["Event status", event.status === "DRAFT" ? "Not confirmed yet" : label(event.status)],
+          ["Venue", event.venue],
+          event.address ? ["Address", event.address] : null,
+          ["Event time", formatRange(event.plannedStartAt, event.plannedEndAt)],
+          ["Responsible manager", event.managerName],
+          event.description ? ["Description", event.description] : null,
+          event.technicalRequirements ? ["Technical requirements", event.technicalRequirements] : null,
+        ]}
+      />
+    </Panel>
+  );
+}
+
 export function MyAssignment({ assignmentId }: { assignmentId: string }) {
   const query = useData<OwnAssignmentDetail>(`/api/me/assignments/${assignmentId}`);
   const action = useAction();
@@ -322,6 +352,7 @@ export function MyAssignment({ assignmentId }: { assignmentId: string }) {
               <Buttons action={action} assignment={a} details={data} />
               <Outcome action={action} />
               <EmployeeAttendancePanel attendance={data.attendance} />
+              {data.event && <EventFacts event={data.event} />}
               <Panel title="When and where">
                 <Facts
                   items={[

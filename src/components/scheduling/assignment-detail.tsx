@@ -58,6 +58,14 @@ function Loaded({ data }: { data: AssignmentDetail }) {
         <Panel title={shift.title}>
           <Facts
             items={[
+              shift.event
+                ? [
+                    "Event",
+                    <Link className="text-link" href={`/events/${shift.event.id}`} key="event">
+                      {shift.event.name}
+                    </Link>,
+                  ]
+                : null,
               ["Planned work", formatRange(a.plannedStartAt, a.plannedEndAt)],
               ["Location", shift.locationLabel ?? "Not set"],
               ["Duty", a.dutySpecialization ? specializationLabel(a.dutySpecialization) : "No duty"],

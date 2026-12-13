@@ -1,12 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { ActionResult, DateTimeField, Field } from "@/components/ui";
-import { useAction } from "@/components/ui/data";
+import { useAction, useData } from "@/components/ui/data";
 import { api } from "@/lib/client/api";
-import { COMPLEXITIES, SHIFT_KINDS, inputToIso, label } from "@/lib/client/format";
-import type { Requirement, Shift } from "@/lib/client/types";
+import { COMPLEXITIES, SHIFT_KINDS, formatRange, inputToIso, label } from "@/lib/client/format";
+import type { EventDetail, Requirement, Shift } from "@/lib/client/types";
 import { SPECIALIZATION_CODES, specializationLabel } from "@/lib/employees/specializations";
 
 export function RequirementRows({ rows, onChange }: { rows: Requirement[]; onChange: (rows: Requirement[]) => void }) {
@@ -39,8 +40,22 @@ export function RequirementRows({ rows, onChange }: { rows: Requirement[]; onCha
   );
 }
 
+/** Says which event a new shift will belong to. */
+function ForEvent({ eventId }: { eventId: string }) {
+  const query = useData<EventDetail>(`/api/events/${eventId}`);
+  const event = query.data?.event;
+  if (query.isError && !event) return <p className="error-box">{query.error?.message}</p>;
+  if (!event) return null;
+  return (
+    <p className="note-box">
+      This shift will belong to the event <Link className="text-link" href={`/events/${event.id}`}>{event.name}</Link> (
+      {formatRange(event.plannedStartAt, event.plannedEndAt)}). Setup, dismantling and transport may lie outside those times.
+    </p>
+  );
+}
+
 /** Creates a shift, or edits everything about one except its times and requirements. */
-export function ShiftForm({ shift: latest, onDone }: { shift?: Shift; onDone?: () => void }) {
+export function ShiftForm({ shift: latest, eventId, onDone }: { shift?: Shift; eventId?: string; onDone?: () => void }) {
   // The fields show the shift as it was opened, so its version is what gets sent:
   // a change made elsewhere meanwhile is refused instead of overwritten.
   const [shift] = useState(latest);
@@ -71,12 +86,13 @@ export function ShiftForm({ shift: latest, onDone }: { shift?: Shift; onDone?: (
       setProblem("Enter a start and an end; the shift must end after it starts.");
       return;
     }
-    const created = await action.run(() => api.post<{ shift: Shift }>("/api/shifts", { ...common, startsAt: start, endsAt: end, requirements }));
+    const created = await action.run(() => api.post<{ shift: Shift }>("/api/shifts", { ...common, startsAt: start, endsAt: end, requirements, ...(eventId ? { eventId } : {}) }));
     if (created) router.push(`/schedule/${created.shift.id}`);
   }
 
   return (
     <form className="stack" onSubmit={submit}>
+      {eventId && <ForEvent eventId={eventId} />}
       <div className="form-grid">
         <Field label="Title" wide>
           <input maxLength={120} onChange={(e) => setTitle(e.target.value)} required value={title} />

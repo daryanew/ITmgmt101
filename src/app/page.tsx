@@ -14,7 +14,7 @@ const managerModules: { title: string; detail: string; status: string; href?: st
   { title: "Employees", detail: "Directory, profiles and employee registration", status: "Open directory", href: "/employees" },
   { title: "Assignments", detail: "Create, allocate and track assigned work", status: "Open workspace", href: "/team" },
   { title: "Equipment", detail: "Availability and condition tracking", status: "Coming soon" },
-  { title: "Operations", detail: "Events and activity overview", status: "Coming soon" },
+  { title: "Events", detail: "Plan events with their shifts, staffing and attendance", status: "Open events", href: "/events" },
 ];
 
 export default async function HomePage() {

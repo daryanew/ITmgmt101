@@ -18,6 +18,8 @@ export type Shift = {
   cancelReason: string | null;
   requirements: Requirement[];
   longDuration: { acknowledged: boolean; reason: string | null } | null;
+  /** Manager reads only. */
+  event?: { id: string; name: string; status: string } | null;
 };
 
 export type ShiftStaffingSummary = {
@@ -146,7 +148,18 @@ export type OwnAssignment = {
   shift: EmployeeShift;
 };
 
-export type OwnDetails = { actions: Actions; travelCover: TravelCover; reconfirmation: Reconfirmation | null };
+export type OwnEvent = import("../events/own-view").OwnEventView;
+export type OwnDetails = { actions: Actions; travelCover: TravelCover; reconfirmation: Reconfirmation | null; event: OwnEvent | null };
+
+type EventViews = typeof import("../events/event-views");
+export type EventList = Awaited<ReturnType<EventViews["listEvents"]>>;
+export type EventManagers = Awaited<ReturnType<EventViews["listEventManagers"]>>;
+type EventDetailData = Awaited<ReturnType<EventViews["getEvent"]>>;
+export type EventDetail = Omit<EventDetailData, "shifts"> & {
+  shifts: Array<{ shift: Shift; staffing: ShiftStaffingSummary; timing: "BEFORE" | "DURING" | "AFTER" }>;
+};
+export type EventCancelPreview = Awaited<ReturnType<EventViews["previewEventCancellation"]>>;
+export type EventHistory = Awaited<ReturnType<EventViews["getEventHistory"]>>;
 export type OwnSchedule = { assignments: OwnAssignment[]; details: Record<string, OwnDetails>; nextCursor: string | null };
 // Attendance and performance: the shapes are exactly what the services return.
 export type OwnAttendance = Awaited<ReturnType<typeof import("../scheduling/attendance-views").getOwnAttendance>>;
