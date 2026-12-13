@@ -103,7 +103,7 @@ const AUDIT_SCHEMA = {
   "event.update": { fields: listOf(oneOf(...EVENT_FIELDS)), version: count, startsAtBefore: instant, endsAtBefore: instant, startsAtAfter: instant, endsAtAfter: instant, previousManagerId: id, newManagerId: id },
   "event.status_change": { from: eventStatus, to: eventStatus, version: count },
   "event.cancel": { from: eventStatus, cancelledShiftIds: listOf(id), retainedShiftIds: listOf(id), cancelledAssignmentCount: count, version: count },
-  "event.shift_link": { shiftId: id },
+  "event.shift_link": { shiftId: id, confirmedRecordedWork: flag, reportedAssignments: count, recordedAssignments: count },
   "event.shift_unlink": { shiftId: id },
   "attendance.correct": { assignmentId: id, outcome, previousOutcome: outcome, minutes: count, previousMinutes: count, from: progress, to: progress, correctionReason: oneOf(...CORRECTION_REASONS), teamLeadReleased: flag, overHeadcount: flag },
 } satisfies Record<string, Record<string, Value>>;

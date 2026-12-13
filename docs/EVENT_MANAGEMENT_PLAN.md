@@ -43,6 +43,9 @@ transport shifts outside the event are normal.
 Clarifications given with the approval:
 
 - A shift with a work report or attendance record cannot be unlinked, so it can never move to another event.
+- Attaching a shift that already has a work report or attendance record needs an explicit confirmation from the
+  manager (`confirmRecordedWork`), because it cannot be undone. The audit record keeps the confirmation and the
+  counts. Reports and attendance are not changed (clarification of 2026-12-13).
 - Completing an event does not stop later reports, reviews or corrections of attendance.
 - Cancelling keeps started and finished work, reports, attendance and the retained future shifts operational.
 - Employees can tell a cancelled event from an assignment they are still expected to do (`stillExpected`).

@@ -37,7 +37,7 @@ export type EventFields = {
 export type EventUpdateInput = { expectedVersion: number; changes: Partial<EventFields> };
 export type EventStatusInput = { expectedVersion: number; status: Exclude<EventStatusCode, "CANCELLED"> };
 export type EventCancelInput = { expectedVersion: number; cancelReason: string; expectedCancelShiftIds: string[]; keepShiftIds: string[] };
-export type EventLinkInput = { shiftId: string; expectedShiftVersion: number };
+export type EventLinkInput = { shiftId: string; expectedShiftVersion: number; confirmRecordedWork: boolean };
 export type EventListFilters = {
   q: string | null;
   status: EventStatusCode | null;
@@ -125,8 +125,10 @@ export function parseEventCancel(body: unknown): EventCancelInput {
 }
 
 export function parseEventLink(body: unknown): EventLinkInput {
-  const input = asObject(body, ["shiftId", "expectedShiftVersion"]);
-  return { shiftId: id(input.shiftId, "shiftId"), expectedShiftVersion: parseVersion(input.expectedShiftVersion) };
+  const input = asObject(body, ["shiftId", "expectedShiftVersion", "confirmRecordedWork"]);
+  const confirm = input.confirmRecordedWork;
+  if (confirm !== undefined && typeof confirm !== "boolean") invalid("confirmRecordedWork", "confirmRecordedWork must be true or false.");
+  return { shiftId: id(input.shiftId, "shiftId"), expectedShiftVersion: parseVersion(input.expectedShiftVersion), confirmRecordedWork: confirm === true };
 }
 
 export function parseEventUnlink(body: unknown): { expectedShiftVersion: number } {

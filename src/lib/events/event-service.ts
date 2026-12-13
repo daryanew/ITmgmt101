@@ -293,7 +293,18 @@ export async function cancelEvent(actor: EventActor, eventId: string, input: Eve
   });
 }
 
-/** R4: attaches an existing standalone planned shift. Its times and responses do not change. */
+/** Work reports and attendance records on the assignments of one shift. */
+async function countRecordedWork(tx: Tx, shiftId: string) {
+  const reported = await tx.assignment.count({ where: { shiftId, workReports: { some: {} } } });
+  const recorded = await tx.assignment.count({ where: { shiftId, attendance: { isNot: null } } });
+  return { reported, recorded };
+}
+
+/**
+ * R4: attaches an existing standalone planned shift. Its times, responses,
+ * reports and attendance do not change. A shift with recorded work can never be
+ * detached again, so the manager has to confirm that explicitly.
+ */
 export async function linkShift(actor: EventActor, eventId: string, input: EventLinkInput) {
   assertEventPermission(actor, "schedule.manage");
   assertEventId(eventId);
@@ -310,8 +321,26 @@ export async function linkShift(actor: EventActor, eventId: string, input: Event
     if ((await tx.shift.count({ where: { eventId } })) >= MAX_EVENT_SHIFTS) {
       throw new SchedulingError("INVALID_STATE", `An event can have at most ${MAX_EVENT_SHIFTS} shifts.`, { reason: "TOO_MANY_SHIFTS", limit: MAX_EVENT_SHIFTS });
     }
+    // Reports and attendance take the shift lock, so these cannot change now.
+    const work = await countRecordedWork(tx, input.shiftId);
+    const hasWork = work.reported + work.recorded > 0;
+    if (hasWork && !input.confirmRecordedWork) {
+      throw new SchedulingError(
+        "RECORDED_WORK_CONFIRMATION_REQUIRED",
+        "This shift already has work reports or attendance. Once added it cannot be removed from the event. Confirm to add it.",
+        { reportedAssignments: work.reported, recordedAssignments: work.recorded },
+      );
+    }
     await tx.shift.update({ where: { id: input.shiftId }, data: { eventId, version: { increment: 1 } }, select: { id: true } });
-    await recordSchedulingAudit(locks, actor, { action: "event.shift_link", entityType: "Event", entityId: eventId, metadata: { shiftId: input.shiftId } });
+    await recordSchedulingAudit(locks, actor, {
+      action: "event.shift_link",
+      entityType: "Event",
+      entityId: eventId,
+      metadata: {
+        shiftId: input.shiftId,
+        ...(hasWork ? { confirmedRecordedWork: true, reportedAssignments: work.reported, recordedAssignments: work.recorded } : {}),
+      },
+    });
     return { eventId, shiftId: input.shiftId };
   });
 }
@@ -330,8 +359,8 @@ export async function unlinkShift(actor: EventActor, eventId: string, shiftId: s
     if (!shift || shift.eventId !== eventId) throw new SchedulingError("NOT_FOUND", "Shift not found in this event.");
     if (shift.status === "CANCELLED") throw new SchedulingError("SHIFT_CANCELLED", "A cancelled shift stays with its event.");
     if (shift.version !== expectedShiftVersion) throw new SchedulingError("STALE_VERSION", "This shift was changed by someone else. Reload and try again.", { currentVersion: shift.version });
-    const recorded = await tx.assignment.count({ where: { shiftId, OR: [{ attendance: { isNot: null } }, { workReports: { some: {} } }] } });
-    if (recorded > 0) {
+    const work = await countRecordedWork(tx, shiftId);
+    if (work.reported + work.recorded > 0) {
       throw new SchedulingError("INVALID_STATE", "Work has been reported or recorded on this shift, so it stays with this event.", { reason: "HAS_RECORDED_WORK" });
     }
     await tx.shift.update({ where: { id: shiftId }, data: { eventId: null, version: { increment: 1 } }, select: { id: true } });

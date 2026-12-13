@@ -250,7 +250,7 @@ const step = (id, status, version) => service.changeEventStatus(M, id, { expecte
   db.addEvent("e2");
   db.addEvent("done", { status: "COMPLETED" });
   db.addShift("free");
-  const link = (eventId, shiftId, version = 0) => service.linkShift(M, eventId, { shiftId, expectedShiftVersion: version });
+  const link = (eventId, shiftId, version = 0, confirmRecordedWork = false) => service.linkShift(M, eventId, { shiftId, expectedShiftVersion: version, confirmRecordedWork });
   await refused("link: closed event", () => link("done", "free"), "INVALID_STATE");
   await refused("link: unknown shift", () => link("e1", "nope"), "NOT_FOUND");
   await refused("link: stale shift", () => link("e1", "free", 5), "STALE_VERSION");
@@ -267,6 +267,16 @@ const step = (id, status, version) => service.changeEventStatus(M, id, { expecte
   db.data.attendanceRecord.length = 0;
   await service.unlinkShift(M, "e1", "free", 1);
   check("unlink: standalone again and audited", db.data.shift[0].eventId === null && db.audits("event.shift_unlink").length === 1);
+  db.add("workReport", { id: "r2", assignmentId: "a1", submittedById: "w1", version: 1, status: "SUBMITTED" });
+  await refused("link: recorded work needs an explicit confirmation", () => link("e1", "free", 2), "RECORDED_WORK_CONFIRMATION_REQUIRED");
+  check("link: confirmation must be a boolean", (await code(async () => input.parseEventLink({ shiftId: "free", expectedShiftVersion: 2, confirmRecordedWork: "yes" }))) === "VALIDATION_FAILED");
+  const history = JSON.stringify([db.data.workReport, db.data.assignment]);
+  await link("e1", "free", 2, true);
+  const audit = db.audits("event.shift_link").at(-1).metadata;
+  check("link: confirmed, audited with counts, history untouched",
+    audit.confirmedRecordedWork === true && audit.reportedAssignments === 1 && audit.recordedAssignments === 0 && JSON.stringify([db.data.workReport, db.data.assignment]) === history);
+  check("link: an ordinary link records no confirmation", !("confirmedRecordedWork" in db.audits("event.shift_link")[0].metadata));
+  db.data.workReport.length = 0;
   db.addShift("gone", { status: "CANCELLED" });
   await refused("link: cancelled shift", () => link("e1", "gone"), "SHIFT_CANCELLED");
 

@@ -39,6 +39,7 @@ function summary(details: Record<string, unknown>, titles: Record<string, string
   if (a && b && c && d) out.push(`Was ${formatRange(a, b)}; now ${formatRange(c, d)}`);
   if (list("cancelledShiftIds").length) out.push(`Cancelled: ${list("cancelledShiftIds").map((id) => titles[id] ?? "a shift").join(", ")}`);
   if (list("retainedShiftIds").length) out.push(`Kept: ${list("retainedShiftIds").map((id) => titles[id] ?? "a shift").join(", ")}`);
+  if (details.confirmedRecordedWork === true) out.push("Confirmed: the shift already had recorded work");
   if (typeof details.cancelledAssignmentCount === "number") out.push(`${details.cancelledAssignmentCount} assignments cancelled`);
   return out;
 }

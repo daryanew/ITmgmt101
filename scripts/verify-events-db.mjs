@@ -53,7 +53,7 @@ await runDbSuite({ tag: "event", title: "event management" }, async (h) => {
   const step = (id, status, version = 0) => service.changeEventStatus(m1, id, { expectedVersion: version, status });
   const cancelEvent = (id, shiftIds, keepShiftIds = [], version = 0, actor = m1) =>
     service.cancelEvent(actor, id, input.parseEventCancel({ expectedVersion: version, cancelReason: "REASON-SECRET", expectedCancelShiftIds: shiftIds, keepShiftIds }));
-  const link = (eventId, shiftId, version = 0) => service.linkShift(m1, eventId, { shiftId, expectedShiftVersion: version });
+  const link = (eventId, shiftId, version = 0, confirmRecordedWork = false) => service.linkShift(m1, eventId, { shiftId, expectedShiftVersion: version, confirmRecordedWork });
   const unlink = (eventId, shiftId, version = 0) => service.unlinkShift(m1, eventId, shiftId, version);
   const newShiftIn = (eventId) =>
     shifts.createShift(m1, shiftInput.parseShiftCreate({ title: `${h.prefix}added`, startsAt: "2031-01-01T06:00:00+05:00", endsAt: "2031-01-01T08:00:00+05:00", eventId }));
@@ -98,6 +98,17 @@ await runDbSuite({ tag: "event", title: "event management" }, async (h) => {
   await unlink(main, free.id, 1);
   check("unlink: standalone again", (await shiftRow(free.id)).eventId === null);
   check("unlink: a shift with a work report stays", (await code(() => unlink(main, done.id))) === "INVALID_STATE" && (await shiftRow(done.id)).eventId === main);
+
+  const reported = await endedShift();
+  const reportedRow = await h.addScheduled(reported, w4.id, m1.id, "ACCEPTED");
+  await submit(w4, reported, reportedRow);
+  const reportBefore = JSON.stringify(await admin.workReport.findMany({ where: { assignmentId: reportedRow.id } }));
+  check("link: recorded work needs confirmation", (await code(() => link(main, reported.id))) === "RECORDED_WORK_CONFIRMATION_REQUIRED" && (await shiftRow(reported.id)).eventId === null);
+  await link(main, reported.id, 0, true);
+  const linkAudit = await admin.auditEvent.findFirst({ where: { action: "event.shift_link", entityId: main }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] });
+  check("link: confirmed, audited, report unchanged and the shift now stays",
+    linkAudit.metadata.confirmedRecordedWork === true && linkAudit.metadata.reportedAssignments === 1 &&
+      JSON.stringify(await admin.workReport.findMany({ where: { assignmentId: reportedRow.id } })) === reportBefore && (await code(() => unlink(main, reported.id, 1))) === "INVALID_STATE");
 
   const failed = await h.attempt(() => cancelEvent(main, [setup.id], [], 3), { failAudit: true });
   check("atomicity: a failed audit write cancels nothing", failed.outcome === "error" && (await eventRow(main)).status === "IN_PROGRESS" && (await shiftRow(setup.id)).status === "PLANNED");
@@ -265,6 +276,12 @@ await runDbSuite({ tag: "event", title: "event management" }, async (h) => {
     const e = await finishing();
     const other = await comingShift();
     return { a: () => step(e.id, "COMPLETED"), b: () => link(e.id, other.id), verify: async (order) => (await shiftRow(other.id)).eventId === (order === "AB" ? null : e.id) };
+  });
+  await h.race("link vs work report", { AB: ["ok", "ok"], BA: ["RECORDED_WORK_CONFIRMATION_REQUIRED", "ok"] }, async () => {
+    const id = await newEvent("CONFIRMED");
+    const shift = await endedShift();
+    const row = await h.addScheduled(shift, w2.id, m1.id, "ACCEPTED");
+    return { a: () => link(id, shift.id), b: () => submit(w2, shift, row), verify: async (order) => (await shiftRow(shift.id)).eventId === (order === "AB" ? id : null) };
   });
   await h.race("unlink vs work report", { AB: ["ok", "ok"], BA: ["INVALID_STATE", "ok"] }, async () => {
     const e = await finishing();

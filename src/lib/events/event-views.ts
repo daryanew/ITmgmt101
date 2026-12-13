@@ -260,7 +260,7 @@ export async function previewEventCancellation(actor: EventActor, eventId: strin
 /** Audit keys of event and shift records a manager may see. */
 const HISTORY_KEYS = [
   "from", "to", "fields", "startsAtBefore", "endsAtBefore", "startsAtAfter", "endsAtAfter", "shiftId", "cancelledShiftIds",
-  "retainedShiftIds", "cancelledAssignmentCount",
+  "retainedShiftIds", "cancelledAssignmentCount", "confirmedRecordedWork",
 ] as const;
 
 /** Manager only (audit.view): the event's changes and those of its current shifts, oldest first. */

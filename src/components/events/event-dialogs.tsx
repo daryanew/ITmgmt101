@@ -102,6 +102,17 @@ export function LinkShiftDialog({ eventId, eventStart, onClose }: { eventId: str
   const [date, setDate] = useState(() => addDays(wallTime(eventStart).slice(0, 10), -7));
   const params = new URLSearchParams({ from: startOfDay(date), to: startOfDay(addDays(date, 31)), status: "PLANNED" });
   const query = useData<{ shifts: Shift[]; nextCursor: string | null }>(`/api/shifts?${params}`);
+  const [confirming, setConfirming] = useState<Shift | null>(null);
+
+  async function add(shift: Shift, confirmRecordedWork: boolean) {
+    const added = await action.run(
+      () => api.post(`/api/events/${eventId}/shifts`, { shiftId: shift.id, expectedShiftVersion: shift.version, ...(confirmRecordedWork ? { confirmRecordedWork } : {}) }),
+      "Shift added.",
+    );
+    // A refusal that asks for confirmation keeps the shift, so it can be confirmed below.
+    setConfirming(added ? null : shift);
+  }
+  const needsConfirmation = confirming !== null && action.error?.code === "RECORDED_WORK_CONFIRMATION_REQUIRED";
 
   return (
     <Dialog onClose={onClose} title="Add an existing shift">
@@ -110,6 +121,28 @@ export function LinkShiftDialog({ eventId, eventStart, onClose }: { eventId: str
           <input onChange={(e) => e.target.value && setDate(e.target.value)} type="date" value={date} />
         </Field>
         <ActionResult action={action} />
+        {needsConfirmation && (
+          <div className="note-box">
+            <p>
+              <strong>{confirming.title}</strong> already has recorded work. Its reports and attendance stay as they are and will count for this event.
+            </p>
+            <div className="form-actions">
+              <button className="button-primary" disabled={action.pending} onClick={() => void add(confirming, true)} type="button">
+                Add it with its recorded work
+              </button>
+              <button
+                className="button-secondary"
+                onClick={() => {
+                  setConfirming(null);
+                  action.clear();
+                }}
+                type="button"
+              >
+                Keep it standalone
+              </button>
+            </div>
+          </div>
+        )}
         <Query query={query}>
           {(data) => {
             const free = data.shifts.filter((s) => !s.event);
@@ -127,7 +160,7 @@ export function LinkShiftDialog({ eventId, eventStart, onClose }: { eventId: str
                       aria-label={`Add ${shift.title}`}
                       className="button-secondary"
                       disabled={action.pending}
-                      onClick={() => void action.run(() => api.post(`/api/events/${eventId}/shifts`, { shiftId: shift.id, expectedShiftVersion: shift.version }), "Shift added.")}
+                      onClick={() => void add(shift, false)}
                       type="button"
                     >
                       Add to the event
