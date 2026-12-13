@@ -23,7 +23,7 @@ Attendance migrations (runbook §13). **Applied to the personal development data
 
 `node scripts/rehearse-attendance.mjs` repeats the local rehearsal.
 
-Event Management migration (runbook §14). **Prepared and rehearsed locally; not applied to any remote database.**
+Event Management migration (runbook §14). **Applied to the personal development database on 2026-12-13 (runbook §14.1); never to the shared one.**
 
 | Order | File | Transaction | Purpose |
 |---|---|---|---|

@@ -581,8 +581,8 @@ concurrency protection.
 
 ## 14. Event Management migration 007-008
 
-**Status: prepared and rehearsed on the local disposable database (`node scripts/rehearse-events.mjs`, 64/64).
-Not applied to the personal database; it needs approval of the exact SQL. The shared database is never a target.**
+**Status: applied to the personal database on 2026-12-13 (§14.1). Do not run 007 there again. The shared database
+is never a target.**
 
 1. Stop the local dev server.
 2. Baseline, backup and restore test exactly as in §13.1.
@@ -599,3 +599,21 @@ EXCLUSIVE on `User`; `lock_timeout` makes it fail instead of waiting. No existin
 
 **Rollback limitations:** `rollback/007_compensate_events.sql` works only while `Event` is empty and no shift is
 linked. After events have been used, going back means restoring the backup, which loses later changes.
+
+### 14.1 Apply log (personal database `kvfultpnrzixxllsxbwl`, commit `b3f3c39`, approved SQL)
+
+| Step | SHA-256 | Result |
+|---|---|---|
+| backup `..._20261213T053726Z_pre-migration_b3f3c39.dump`, 104,035 bytes | `712a964dee66d43d439679c45fe7e781ca349a85da0ae53afa0e6d4634aaf487` | verified; restore test passed (12 tables byte-identical, 236/236); local copy destroyed |
+| 007 | `a668f51656f71759337bc5e7b7b633a220a3f0badc6a3524b043d401c13dc3f2` | SUCCESS |
+| 008 | `6493c398c2cf24cb2168ce7bf366b655fc4802b10a83aed3b10abe454bb1cb8e` | SUCCESS |
+
+After: `verify-db-scheduling.mjs` 256/256, `verify-db-security.mjs` 150/150, content hashes of the 12 earlier tables
+unchanged, `Event` empty.
+
+**Recovery caveat.** `pg_dump` writes no grant statement for a table whose only holder is its owner. Restored into
+a project whose default privileges give `service_role` rights on new tables (Supabase does), the owner-only tables
+would receive `TRUNCATE, REFERENCES, TRIGGER, MAINTAIN` for that role. After any restore into Supabase, run
+`REVOKE ALL ON TABLE <each owner-only table> FROM anon, authenticated, service_role, PUBLIC` and
+`verify-db-security.mjs`. Owner-only tables: `Shift`, `ShiftRequirement`, `SchedulingOverride`,
+`EmployeeUnavailability`, `WorkReport`, `AttendanceRecord`, `AttendanceRevision`, `Event`.

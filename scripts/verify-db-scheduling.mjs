@@ -169,7 +169,7 @@ export async function runSchedulingChecks(url, { baseline = false } = {}) {
         const privs = [...inv.TABLE_PRIVILEGES, ...(version >= 170000 ? inv.TABLE_PRIVILEGES_PG17 : [])];
         const rels = await q(`
           SELECT c.relname AS t, c.relrowsecurity AS rls, c.relforcerowsecurity AS force,
-                 pg_get_userbyid(c.relowner) AS owner, c.relacl::text AS acl,
+                 pg_get_userbyid(c.relowner) AS owner, coalesce(c.relacl, acldefault('r', c.relowner))::text AS acl, -- a NULL ACL is the built-in default (restored copies)
                  (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid) AS policies,
                  EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.grantee = 0) AS public_grant
           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
