@@ -848,7 +848,7 @@ owner assumed in §17 and row 11. One Pull Request at the end, from the same bra
 | 1 | Employee Assignment & Workload | done |
 | 2 | Attendance & Performance ([plan](ATTENDANCE_PERFORMANCE_PLAN.md)) | done (§20.10) |
 | 3 | Event Management | done ([plan](EVENT_MANAGEMENT_PLAN.md) §8) |
-| 4 | Management Dashboard | after Event Management |
+| 4 | Management Dashboard | done ([plan](MANAGEMENT_DASHBOARD_PLAN.md)) |
 
 Telegram integration and final team integration are excluded. The full remote 20-round regression follows
 stage 4, before the Pull Request.

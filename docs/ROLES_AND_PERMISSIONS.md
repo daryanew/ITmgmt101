@@ -110,6 +110,15 @@ Employees have no event route. Their own assignment reads (`schedule.view_own`) 
 address, times, responsible manager's name, description, technical requirements and `stillExpected`. They never
 include the client, internal notes, the cancellation reason, other people or totals.
 
+Management Dashboard routes and pages (definitions: `MANAGEMENT_DASHBOARD_PLAN.md`). Read-only, managers only:
+
+| Route | Permission / rule |
+|---|---|
+| `GET /api/dashboard`, `GET /api/dashboard/items`, page `/dashboard/items` | `schedule.view_all`, and in the service also `workload.view_all` and `work_completion.view_all` |
+
+The manager's home page shows the dashboard; an employee's home page is unchanged. The dashboard returns no client
+data, notes, comments, override reasons or Telegram ids.
+
 All `POST`/`PATCH` routes also call `rejectCrossOriginRequest` (matching `Origin`, JSON body only).
 
 ## Mandatory rules for every business endpoint
