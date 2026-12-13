@@ -3,6 +3,7 @@ import { getDevSignInOptions, isDevAuthAvailable } from "@/lib/auth/dev-auth";
 import { parseRole } from "@/lib/auth/permissions";
 import { getCurrentUser } from "@/lib/auth/session";
 import { AppHeader, MANAGER_NAV, WORKER_NAV } from "@/components/app-header";
+import { Dashboard } from "@/components/dashboard/dashboard";
 import { EmployeeHome } from "@/components/my/assignments";
 import { MyAssignments } from "@/components/my-assignments";
 import { SignIn } from "@/components/sign-in";
@@ -29,7 +30,7 @@ export default async function HomePage() {
   // never fall through to the worker workspace.
   switch (parseRole(user.role)) {
     case "MANAGER":
-      return <ManagerWorkspace displayName={user.displayName} />;
+      return <ManagerWorkspace />;
     case "WORKER":
       return <WorkerWorkspace displayName={user.displayName} />;
     default:
@@ -37,22 +38,19 @@ export default async function HomePage() {
   }
 }
 
-function ManagerWorkspace({ displayName }: { displayName: string }) {
+function ManagerWorkspace() {
   return (
     <main className="page-shell">
       <AppHeader nav={MANAGER_NAV} />
-      <section className="welcome">
-        <p className="eyebrow">MANAGER WORKSPACE</p>
-        <h1>Good to have you here, {displayName}.</h1>
-        <p className="subheading">Your operations workspace is ready to grow with your team.</p>
-      </section>
+      <Dashboard />
+      <h2 className="module-heading">Modules</h2>
       <section className="module-grid" aria-label="Operations modules">
         {managerModules.map((module, index) => {
           const content = (
             <>
               <span className="module-index">0{index + 1}</span>
               <div>
-                <h2>{module.title}</h2>
+                <h3>{module.title}</h3>
                 <p>{module.detail}</p>
               </div>
               <span className={`module-status${module.href ? " module-status-live" : ""}`}>{module.status}</span>
@@ -69,7 +67,7 @@ function ManagerWorkspace({ displayName }: { displayName: string }) {
           );
         })}
       </section>
-      <footer className="page-footer">IOSIS OPERATIONS HUB <span>FOUNDATION PREVIEW</span></footer>
+      <footer className="page-footer">IOSIS OPERATIONS HUB <span>TIMES ARE ASIA/TASHKENT</span></footer>
     </main>
   );
 }
