@@ -1,12 +1,12 @@
 # IOSIS Operations Hub - consolidated implementation report
 
 **Date:** 2026-12-13
-**Branch:** `feature/employee-workload-management` (local only: nothing pushed, no Pull Request)
+**Branch:** `feature/employee-workload-management` (pushed; [Draft Pull Request #4](https://github.com/daryanew/ITmgmt101/pull/4) is open and not merged)
 **Scope:** Member 2 - Employee Assignment & Workload, Attendance & Performance, Event Management, Management Dashboard
 
 ## 1. Summary
 
-- All four modules are built, documented and committed locally.
+- All four modules are built, documented and committed.
 - The full regression passed with 20 concurrency rounds, both on a disposable local database and on the personal
   Supabase development database.
 - **The branch is not ready to merge.** `origin/main` now contains a Telegram bot that conflicts with it in eight
@@ -118,21 +118,26 @@ variable.
 
 ## 6. Pull Request readiness
 
+[Draft Pull Request #4](https://github.com/daryanew/ITmgmt101/pull/4), status on 2026-12-13: open, draft, 52 commits,
+264 changed files, both GitHub checks successful (Vercel deployment and preview comments), Vercel Preview ready,
+merge conflicts with `main`. The checks show that the preview builds; they do not run this project's tests.
+
 | # | Item | State |
 |---|---|---|
 | 1 | Four modules built and documented | done |
 | 2 | Local and remote regression, 20 rounds | done |
 | 3 | Data unchanged, security verified, no secrets found | done |
-| 4 | This report reviewed | **waiting** |
-| 5 | Approval to push the branch and open the Pull Request | **waiting** |
+| 4 | This report reviewed | done: accepted 2026-12-13 |
+| 5 | Branch pushed and Draft Pull Request opened | done: #4 |
 | 6 | Conflicts with `origin/main` resolved (§7) | **blocking the merge**, needs approval |
 | 7 | Telegram decision told to the bot's developer | open |
 | 8 | Shared database: check its current state, back up, approve SQL, apply and verify | **blocking use after merge**, needs approval |
-| 9 | Manual check of the Mini App on a phone | open |
-| 10 | Team review | open |
+| 9 | Check which database the Vercel preview uses | open |
+| 10 | Manual check of the Mini App on a phone | open |
+| 11 | Team review | open |
+| 12 | Mark the Pull Request ready and merge | waiting for items 6 to 11 and approval |
 
-The work stays in one branch and one consolidated Pull Request. It could be opened before item 6 to collect review
-comments, but it cannot be merged in that state.
+The work stays in one branch and one consolidated Pull Request. It stays a draft while item 6 or 8 is open.
 
 ## 7. Telegram bot: conflicts and integration plan
 
