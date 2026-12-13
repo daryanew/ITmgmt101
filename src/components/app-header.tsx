@@ -24,6 +24,7 @@ export const MANAGER_NAV: NavItem[] = [
   { href: "/schedule", label: "Schedule" },
   { href: "/employees", label: "Employees" },
   { href: "/availability", label: "Availability" },
+  { href: "/attendance", label: "Attendance" },
   { href: "/workload", label: "Workload" },
   { href: "/team", label: "Assignments" },
 ];

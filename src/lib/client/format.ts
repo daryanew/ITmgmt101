@@ -61,9 +61,22 @@ const title = (code: string) => code.charAt(0) + code.slice(1).toLowerCase().rep
 export const SHIFT_KINDS = ["SETUP", "OPERATION", "DISMANTLE", "TRANSPORT", "OTHER"] as const;
 export const COMPLEXITIES = ["LOW", "MEDIUM", "HIGH"] as const;
 export const DECLINE_CODES = ["SCHEDULE_CONFLICT", "ILLNESS", "PERSONAL", "LACKS_SKILL", "TRAVEL", "OTHER"] as const;
+export const ATTENDANCE_OUTCOMES = ["FULL_ATTENDANCE", "PARTIAL_ATTENDANCE", "NO_SHOW", "EXCUSED_ABSENCE"] as const;
+export const CORRECTION_REASONS = ["DATA_ENTRY_ERROR", "LATE_INFORMATION", "TIMESHEET_RECONCILIATION", "EMPLOYEE_CLARIFICATION", "OTHER"] as const;
+export const RETURN_REASONS = ["TIMES_UNCLEAR", "MISSING_BREAKS", "TRAVEL_UNCLEAR", "OTHER"] as const;
 export const UNAVAILABILITY_REASONS = ["TIME_OFF", "SICK", "OTHER_WORK", "OTHER"] as const;
 
 const LABELS: Record<string, string> = {
+  FULL_ATTENDANCE: "Attended in full",
+  PARTIAL_ATTENDANCE: "Attended partly",
+  NO_SHOW: "Did not attend",
+  EXCUSED_ABSENCE: "Excused absence",
+  NOT_PERFORMED: "Not performed",
+  SUBMITTED: "Waiting for review",
+  SUPERSEDED: "Replaced by a newer report",
+  EMPLOYEE_REPORT_APPROVED: "Employee's report, approved",
+  EMPLOYEE_REPORT_CORRECTED: "Employee's report, corrected",
+  MANAGER_RECORDED: "Recorded by a manager",
   LACKS_SKILL: "Lacks the needed skill",
   TRAVEL: "Travel difficulty",
   PERSONAL: "Personal reason",

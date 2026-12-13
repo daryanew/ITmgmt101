@@ -87,6 +87,7 @@ a.item:hover, .item-link:hover { border-color: #9aa89d; }
 .outcome > :is(div, p) { box-shadow: 0 6px 18px rgb(23 35 31 / 14%); }
 .big-actions { display: flex; flex-wrap: wrap; gap: 9px; }
 .big-actions button { min-height: 44px; flex: 1 1 140px; font-size: 14px; }
+.profile-section :is(.facts + .big-actions, .big-actions + details, .facts + details, details + details) { margin-top: 12px; }
 
 :is(a, button, input, select, textarea, summary):focus-visible { outline: 2px solid #4f7f28; outline-offset: 2px; }
 

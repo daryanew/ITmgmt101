@@ -8,6 +8,7 @@ import { api } from "@/lib/client/api";
 import { formatDuration, formatRange, formatWhen, label } from "@/lib/client/format";
 import type { AssignmentDetail, ConflictReview, History, RelatedRecord, TravelCover } from "@/lib/client/types";
 import { specializationLabel } from "@/lib/employees/specializations";
+import { AttendancePanel } from "./attendance-manager";
 import { DeclineDialog, sendAccept } from "./respond-dialogs";
 
 export const PROGRESS_VERBS: Record<string, string> = { TODO: "Move back to not started", IN_PROGRESS: "Mark in progress", DONE: "Mark done" };
@@ -121,7 +122,8 @@ function Loaded({ data }: { data: AssignmentDetail }) {
           {!actions.accept && !actions.decline && !actions.progress.length && !actions.cancel && !actions.reassign && <EmptyState>Nothing can be changed any more.</EmptyState>}
         </Panel>
 
-        {a.status !== "CANCELLED" && a.responseStatus !== "DECLINED" && <Conflicts action={action} assignmentId={a.id} canDecide={actions.decide} />}
+        {a.responseStatus === "ACCEPTED" && <AttendancePanel assignmentId={a.id} />}
+        {a.status !== "CANCELLED" && a.status !== "NOT_PERFORMED" && a.responseStatus !== "DECLINED" && <Conflicts action={action} assignmentId={a.id} canDecide={actions.decide} />}
         {actions.decide && (a.travelBeforeMinutes > 0 || a.travelAfterMinutes > 0) && <Transport action={action} data={data} />}
         {!actions.decide && (travelCover.before || travelCover.after) && <CoverSummary cover={travelCover} />}
         <HistoryPanel assignmentId={a.id} />

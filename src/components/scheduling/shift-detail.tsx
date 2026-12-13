@@ -287,6 +287,8 @@ function AssignmentRow({ row }: { row: ShiftAssignmentRow }) {
           {row.reconfirmation && <Flag tone="info">Times changed: reconfirmation asked</Flag>}
           {a.lateAcceptance && <Flag tone="info">Late acceptance</Flag>}
           {a.lateWithdrawal && <Flag tone="info">Late withdrawal</Flag>}
+          {row.attendance.outcome && <Flag tone={a.status === "NOT_PERFORMED" ? "bad" : "good"}>{label(row.attendance.outcome)}</Flag>}
+          {row.attendance.reportStatus === "SUBMITTED" && <Flag>Work report to review</Flag>}
           {a.responseSource === "MANAGER_ON_BEHALF" && <span className="muted">Recorded by a manager</span>}
           {a.responseStatus === "DECLINED" && a.declineReasonCode && <span className="muted">Reason: {label(a.declineReasonCode)}</span>}
         </span>

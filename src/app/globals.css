@@ -600,6 +600,11 @@ h1 {
   color: #526e3d;
 }
 
+.status-not_performed {
+  background: #f9e3de;
+  color: #842c1d;
+}
+
 /* Cancelled legacy assignments are read-only (docs/SCHEDULING_DESIGN.md §23.6). */
 .status-cancelled {
   background: #efefef;

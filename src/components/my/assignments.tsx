@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { ActionResult, ConfirmDialog, EmptyState, MorePages, Facts, Flag, PageTitle, Panel, ProgressPill, Query, ResponseBadge } from "@/components/ui";
 import { useAction, useData, usePages, type ActionState } from "@/components/ui/data";
+import { EmployeeAttendancePanel, ReportsToSend } from "@/components/scheduling/attendance-employee";
 import { DeclineDialog, sendAccept } from "@/components/scheduling/respond-dialogs";
 import { api } from "@/lib/client/api";
 import { formatDuration, formatRange, formatTime, label, startOfDay, today, wallTime } from "@/lib/client/format";
@@ -152,7 +153,7 @@ export function EmployeeHome() {
           };
           const open = data.assignments.filter((a) => a.status !== "CANCELLED");
           const pending = open.filter((a) => a.responseStatus === "PENDING" && (data.details[a.id]?.actions.accept || data.details[a.id]?.actions.decline));
-          const next = open.find((a) => a.responseStatus === "ACCEPTED" && a.status !== "DONE" && a.shift.status !== "CANCELLED");
+          const next = open.find((a) => a.responseStatus === "ACCEPTED" && a.status !== "DONE" && a.status !== "NOT_PERFORMED" && a.shift.status !== "CANCELLED");
           return (
             <>
               <Panel title={`Needs your answer (${pending.length})`}>
@@ -187,6 +188,7 @@ export function EmployeeHome() {
         }}
       </Query>
       <MorePages auto query={query} />
+      <ReportsToSend />
       <Outcome action={action} />
     </div>
   );
@@ -319,6 +321,7 @@ export function MyAssignment({ assignmentId }: { assignmentId: string }) {
               )}
               <Buttons action={action} assignment={a} details={data} />
               <Outcome action={action} />
+              <EmployeeAttendancePanel attendance={data.attendance} />
               <Panel title="When and where">
                 <Facts
                   items={[

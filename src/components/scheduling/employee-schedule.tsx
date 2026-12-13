@@ -8,6 +8,7 @@ import { usePages } from "@/components/ui/data";
 import { formatRange, startOfDay, today } from "@/lib/client/format";
 import type { EmployeeShift, ManagerAssignment } from "@/lib/client/types";
 import { TimeOffEditor } from "./availability";
+import { EmployeePerformancePanel } from "./performance";
 
 type Schedule = { assignments: Array<{ assignment: ManagerAssignment; shift: EmployeeShift }>; nextCursor: string | null };
 
@@ -45,6 +46,7 @@ export function EmployeeScheduling({ employeeId }: { employeeId: string }) {
           }}
         </Query>
       </Panel>
+      <EmployeePerformancePanel employeeId={employeeId} />
       <div id="time-off">
         <TimeOffEditor userId={employeeId} />
       </div>

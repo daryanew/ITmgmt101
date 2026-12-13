@@ -92,6 +92,7 @@ export type ShiftAssignmentRow = {
   warnings: WarningSummary[];
   uncoveredWarnings: number;
   acceptanceBlocked: boolean;
+  attendance: { outcome: string | null; reportStatus: string | null };
 };
 
 export type RelatedRecord =
@@ -147,7 +148,15 @@ export type OwnAssignment = {
 
 export type OwnDetails = { actions: Actions; travelCover: TravelCover; reconfirmation: Reconfirmation | null };
 export type OwnSchedule = { assignments: OwnAssignment[]; details: Record<string, OwnDetails>; nextCursor: string | null };
-export type OwnAssignmentDetail = OwnDetails & { assignment: OwnAssignment; acceptanceBlockedBy: Array<{ type: string; relatedId: string | null }> };
+// Attendance and performance: the shapes are exactly what the services return.
+export type OwnAttendance = Awaited<ReturnType<typeof import("../scheduling/attendance-views").getOwnAttendance>>;
+export type ManagerAttendance = Awaited<ReturnType<typeof import("../scheduling/attendance-views").getAttendanceForManager>>;
+export type OwnAttendanceList = Awaited<ReturnType<typeof import("../scheduling/attendance-views").listOwnAttendance>>;
+export type AttendanceQueueList = Awaited<ReturnType<typeof import("../scheduling/attendance-views").listAttendanceQueue>>;
+export type OwnPerformance = Awaited<ReturnType<typeof import("../scheduling/performance-service").getOwnPerformance>>;
+export type TeamPerformance = Awaited<ReturnType<typeof import("../scheduling/performance-service").getTeamPerformance>>;
+
+export type OwnAssignmentDetail = OwnDetails & { attendance: OwnAttendance; assignment: OwnAssignment; acceptanceBlockedBy: Array<{ type: string; relatedId: string | null }> };
 export type CrewMember = { displayName: string; isTeamLead: boolean; dutySpecialization: string | null };
 
 export type Unavailability = { id: string; userId: string; startsAt: string; endsAt: string; reason: string; note: string | null; updatedAt: string };

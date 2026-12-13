@@ -1,37 +1,15 @@
 "use client";
 
-// Planned time, never hours worked: there is no attendance data yet.
+// Workload is planned time. Actual time comes only from confirmed attendance
+// and is always shown beside it, never mixed into it.
 
 import Link from "next/link";
-import { useState } from "react";
-import { EmptyState, Facts, Field, Flag, PageTitle, Panel, Query } from "@/components/ui";
+import { EmptyState, Facts, Flag, PageTitle, Panel, Query } from "@/components/ui";
 import { useData } from "@/components/ui/data";
-import { formatDay, formatDuration, hours, label, today } from "@/lib/client/format";
-import type { TeamWorkload, Workload } from "@/lib/client/types";
-
-function usePeriod() {
-  const [period, setPeriod] = useState("week");
-  const [date, setDate] = useState(today());
-  const picker = (
-    <div className="toolbar">
-      <div className="row">
-        <div aria-label="Period" className="segmented" role="group">
-          {["day", "week", "month"].map((name) => (
-            <button aria-pressed={period === name} key={name} onClick={() => setPeriod(name)} type="button">
-              {label(name.toUpperCase())}
-            </button>
-          ))}
-        </div>
-        <Field label="Containing">
-          <input onChange={(e) => e.target.value && setDate(e.target.value)} type="date" value={date} />
-        </Field>
-      </div>
-    </div>
-  );
-  return { query: `period=${period}&date=${date}`, picker };
-}
-
-const periodText = (p: Workload["period"]) => (p.firstDate === p.lastDate ? formatDay(p.firstDate) : `${formatDay(p.firstDate)} – ${formatDay(p.lastDate)}`);
+import { formatDuration, hours, label } from "@/lib/client/format";
+import type { OwnPerformance, TeamPerformance, TeamWorkload, Workload } from "@/lib/client/types";
+import { periodText, usePeriod } from "./period";
+import { IndicatorFacts } from "./performance";
 
 export function WorkloadFigures({ data }: { data: Omit<Workload, "period"> }) {
   return (
@@ -47,7 +25,8 @@ export function WorkloadFigures({ data }: { data: Omit<Workload, "period"> }) {
           ["Legacy tasks without a time", data.unscheduledBacklogCount],
         ]}
       />
-      <div className="table-scroll">
+      {/* Focusable so that a keyboard can scroll it on a narrow screen. */}
+      <div aria-label="Planned time by answer" className="table-scroll" role="region" tabIndex={0}>
         <table className="data-table">
           <thead>
             <tr>
@@ -78,12 +57,26 @@ export function WorkloadFigures({ data }: { data: Omit<Workload, "period"> }) {
   );
 }
 
+/** Planned and actual of the same recorded assignments only. */
+function ActualLine({ figures }: { figures: TeamPerformance["employees"][number]["indicators"] | undefined }) {
+  if (!figures) return null;
+  return (
+    <span className="muted">
+      {figures.confirmedActualMs === null || figures.recordedPlannedMs === null
+        ? "Actual time: not recorded"
+        : `Actual: ${formatDuration(figures.confirmedActualMs)} confirmed, against ${formatDuration(figures.recordedPlannedMs)} planned for the same work`}
+    </span>
+  );
+}
+
 export function TeamWorkloadView() {
   const { query, picker } = usePeriod();
   const report = useData<TeamWorkload>(`/api/workload?${query}`);
+  const actual = useData<TeamPerformance>(`/api/performance?${query}`);
+  const figures = new Map((actual.data?.employees ?? []).map((e) => [e.employee.id, e.indicators]));
   return (
     <>
-      <PageTitle detail="Planned time from shifts, not hours actually worked. No scores or limits are applied." eyebrow="WORKLOAD" title="Team workload" />
+      <PageTitle detail="Planned time from shifts, not hours actually worked; confirmed actual time is shown separately. No scores or limits are applied." eyebrow="WORKLOAD" title="Team workload" />
       {picker}
       <Query query={report}>
         {(data) => {
@@ -93,41 +86,44 @@ export function TeamWorkloadView() {
               <p className="muted">
                 {periodText(data.period)} · {data.teamSize} people · median {hours(data.medianAssignedMs)} h assigned, {hours(data.medianConfirmedMs)} h confirmed. Lowest first.
               </p>
-              {data.employees.length === 0 ? (
-                <EmptyState>No team members.</EmptyState>
-              ) : (
-                <ul className="plain-list">
-                  {data.employees.map((e) => (
-                    <li className="item" key={e.employee.id}>
-                      <div className="row spread">
-                        <h3>
-                          <Link href={`/employees/${e.employee.id}`}>{e.employee.displayName}</Link>
-                          {!e.employee.isActive && " (inactive)"}
-                        </h3>
-                        <span>
-                          <strong>{formatDuration(e.assignedMs)}</strong> <span className="muted">({e.assignedRank.differenceFromMedianMs >= 0 ? "+" : "−"}{hours(Math.abs(e.assignedRank.differenceFromMedianMs))} h from median)</span>
+              <Panel title="Team members">
+                {data.employees.length === 0 ? (
+                  <EmptyState>No team members.</EmptyState>
+                ) : (
+                  <ul className="plain-list">
+                    {data.employees.map((e) => (
+                      <li className="item" key={e.employee.id}>
+                        <div className="row spread">
+                          <h3>
+                            <Link href={`/employees/${e.employee.id}`}>{e.employee.displayName}</Link>
+                            {!e.employee.isActive && " (inactive)"}
+                          </h3>
+                          <span>
+                            <strong>{formatDuration(e.assignedMs)}</strong> <span className="muted">({e.assignedRank.differenceFromMedianMs >= 0 ? "+" : "−"}{hours(Math.abs(e.assignedRank.differenceFromMedianMs))} h from median)</span>
+                          </span>
+                        </div>
+                        <div aria-hidden="true" className="bar">
+                          <span style={{ width: `${(e.confirmedMs / top) * 100}%` }} />
+                          <span style={{ width: `${(Math.max(0, e.assignedMs - e.confirmedMs) / top) * 100}%` }} />
+                        </div>
+                        <span className="row">
+                          <span className="muted">
+                            {hours(e.confirmedMs)} h confirmed, {hours(e.tentativeMs)} h awaiting
+                          </span>
+                          {e.conflictMs > 0 && <Flag tone="bad">{hours(e.conflictMs)} h in conflict</Flag>}
+                          {e.coverageIssues.length > 0 && <Flag>Invalid transport link</Flag>}
+                          {e.invalidAssignmentIds.length > 0 && <Flag tone="bad">{e.invalidAssignmentIds.length} record(s) not counted</Flag>}
                         </span>
-                      </div>
-                      <div aria-hidden="true" className="bar">
-                        <span style={{ width: `${(e.confirmedMs / top) * 100}%` }} />
-                        <span style={{ width: `${(Math.max(0, e.assignedMs - e.confirmedMs) / top) * 100}%` }} />
-                      </div>
-                      <span className="row">
-                        <span className="muted">
-                          {hours(e.confirmedMs)} h confirmed, {hours(e.tentativeMs)} h awaiting
-                        </span>
-                        {e.conflictMs > 0 && <Flag tone="bad">{hours(e.conflictMs)} h in conflict</Flag>}
-                        {e.coverageIssues.length > 0 && <Flag>Invalid transport link</Flag>}
-                        {e.invalidAssignmentIds.length > 0 && <Flag tone="bad">{e.invalidAssignmentIds.length} record(s) not counted</Flag>}
-                      </span>
-                      <details>
-                        <summary>All figures</summary>
-                        <WorkloadFigures data={e} />
-                      </details>
-                    </li>
-                  ))}
-                </ul>
-              )}
+                        <ActualLine figures={figures.get(e.employee.id)} />
+                        <details>
+                          <summary>All figures</summary>
+                          <WorkloadFigures data={e} />
+                        </details>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Panel>
             </div>
           );
         }}
@@ -139,17 +135,27 @@ export function TeamWorkloadView() {
 export function OwnWorkloadView() {
   const { query, picker } = usePeriod();
   const report = useData<Workload>(`/api/me/workload?${query}`);
+  const actual = useData<OwnPerformance>(`/api/me/performance?${query}`);
   return (
     <>
-      <PageTitle detail="Planned time from your assignments, not hours actually worked." eyebrow="WORKLOAD" title="My workload" />
+      <PageTitle detail="Planned time from your assignments, not hours actually worked. What a manager confirmed is shown separately." eyebrow="WORKLOAD" title="My workload">
+        <Link className="button-secondary" href="/my/attendance">
+          My attendance
+        </Link>
+      </PageTitle>
       {picker}
-      <Query query={report}>
-        {(data) => (
-          <Panel title={periodText(data.period)}>
-            <WorkloadFigures data={data} />
-          </Panel>
-        )}
-      </Query>
+      <div className="stack">
+        <Query query={report}>
+          {(data) => (
+            <Panel title={periodText(data.period)}>
+              <WorkloadFigures data={data} />
+            </Panel>
+          )}
+        </Query>
+        <Panel title="Actual work and attendance">
+          <Query query={actual}>{(data) => <IndicatorFacts figures={data.indicators} />}</Query>
+        </Panel>
+      </div>
     </>
   );
 }

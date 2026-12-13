@@ -107,7 +107,7 @@ const RESPONSES: Record<string, [string, string]> = {
   DECLINED: ["✕", "Declined"],
   NOT_REQUIRED: ["–", "No answer needed"],
 };
-const PROGRESS: Record<string, string> = { TODO: "Not started", IN_PROGRESS: "In progress", DONE: "Done", CANCELLED: "Cancelled" };
+const PROGRESS: Record<string, string> = { TODO: "Not started", IN_PROGRESS: "In progress", DONE: "Done", CANCELLED: "Cancelled", NOT_PERFORMED: "Not performed" };
 
 /** The employee's answer: outlined, with a symbol and a word. */
 export function ResponseBadge({ response }: { response: string }) {
