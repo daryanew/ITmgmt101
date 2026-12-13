@@ -848,7 +848,7 @@ owner assumed in §17 and row 11. One Pull Request at the end, from the same bra
 | # | Stage | State |
 |---|---|---|
 | 1 | Employee Assignment & Workload | done |
-| 2 | Attendance & Performance ([plan](ATTENDANCE_PERFORMANCE_PLAN.md)) | in progress |
+| 2 | Attendance & Performance ([plan](ATTENDANCE_PERFORMANCE_PLAN.md)) | done (§20.10) |
 | 3 | Event Management | approved scope below, needs separate authorization to start |
 | 4 | Management Dashboard | after Event Management |
 
@@ -892,12 +892,10 @@ attendance, date filters and drill-down. No invented metrics and no financial or
   orders where both are valid (for example, with an alternating head start), must assert zero 5xx responses,
   and must never hide a deadlock behind an automatic retry.
 
-## 20. Phase 4 — Attendance and actual working hours (approved design direction, NOT implemented)
+## 20. Phase 4 — Attendance and actual working hours (implemented, §20.10)
 
-**Status.** `AttendanceRecord` / `AttendanceRevision`, the outcomes below, the terminal status `NOT_PERFORMED`, the
-DONE ↔ NOT_PERFORMED attendance-correction exception and employee self-reporting are **approved as the
-architectural direction for Phase 4**. Nothing of it is implemented: no enum value, schema field, API or UI exists,
-and the executable Stage 1 lifecycle deliberately does not know `NOT_PERFORMED`.
+**Status.** Implemented on 2026-12-13. §20.1-20.9 are the approved direction as it was written before the work;
+where they differ from §20.10, §20.10 describes the system.
 
 ### 20.1 Requirement
 Managers record what actually happened after a shift: an employee who accepted may not attend, arrive late, leave
@@ -1097,6 +1095,56 @@ manager may at any time: record attendance independently (source MANAGER_RECORDE
 function), `isDeactivationBlocker` (unchanged rule), staffing coverage (NOT_PERFORMED not counted for ongoing or
 past shifts), workload (NOT_PERFORMED keeps counting as planned history like DONE), the combination CHECK
 constraint, RBAC rules and audit action names.
+
+### 20.10 As implemented (2026-12-13)
+
+**Code.** Rules and figures `scheduling/attendance.ts`; input `attendance-validation.ts`; writes
+`attendance-service.ts`; reads `attendance-views.ts`, `performance-service.ts`. Routes and permissions:
+`ROLES_AND_PERMISSIONS.md`. The existing `work_completion.*` permissions are used; no new one.
+
+**Schema.** As migrations 004 and 005. Additions to §20.2: `WorkReport.returnComment`,
+`Assignment.withdrawal` (NULL = not declined, or declined before the column existed).
+
+**Transactions.** `Shift` → the `User` rows of actor and assignee (one statement) → the `Assignment` row. The
+attendance rows take no lock of their own: every writer of them holds that assignment row first (replaces the
+`AttendanceRecord FOR UPDATE` of §20.2 and §20.6). Submitting locks the shift `SHARE`; reviewing, recording and
+correcting lock it `NO KEY UPDATE`, because they can free or reclaim a place.
+
+**`NOT_PERFORMED`.** Frees the headcount place, duty coverage, the Team Lead slot and deactivation blocking. The
+row, its lead flag, its planned time and its history stay; planned workload still counts it. The same employee
+cannot be added to the shift again. It is not cancelled, reassigned, rescheduled or used as transport cover.
+Shift cancellation leaves it untouched.
+
+**Correcting `NOT_PERFORMED` back to `DONE`.** If the row carries the Team Lead flag, the request must confirm it
+and name the lead the manager saw (`expectedLeadAssignmentId`, null for nobody); a different situation is
+refused. With another lead appointed, only the corrected row loses the flag. A full shift needs
+`confirmOverHeadcount`. No other assignment is ever changed.
+
+**Pending reports.** While a report awaits review, cancellation, reassignment, shift cancellation and independent
+recording are refused (`REPORT_PENDING_REVIEW`).
+
+**Actual travel.** Stored as travelled. A travel leg is left out of a person's hours only where it overlaps their
+own **confirmed** transport attendance. A planned cover removes nothing from actual time.
+
+**Figures.** Computed on each request. No record is "not recorded", never zero; a confirmed absence is zero.
+Counts use assignments whose planned start is in the period and are shown with their base. A record crossing the
+period edge is split in proportion and marked approximate. No score, rank, pay or disciplinary meaning. Team
+decline reasons appear only as totals when at least three different people declined.
+
+**Limitations.**
+
+- Attendance needs an accepted assignment, and work that has ended can no longer be answered. Work nobody recorded
+  an answer for before its end cannot get attendance.
+- Declines made before `withdrawal` existed are shown as "declined or withdrawn (older records)".
+- Append-only history is enforced by the service, not by a database trigger.
+- A record cannot be removed again; mistakes are corrected to another outcome.
+- Breaks have no timestamps, hence the proportional split above.
+
+**Verification (2026-12-13).** Local `package` run, 20 rounds: all offline suites, type check, lint, build and
+every database, HTTP and concurrency suite passed (attendance: 93/93, 13 races). Browser tests 46/46. Personal
+database, `integration` run of attendance, scheduled-assignments, responses, staffing and deactivation at 6 rounds:
+271/271; row contents of all twelve tables identical before and after; schema 235/235, security 138/138. The full
+remote 20-round run is still required before the final Pull Request.
 
 ## 21. Stage 1 review findings (all corrected)
 

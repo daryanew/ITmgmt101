@@ -91,6 +91,12 @@ Scheduling routes (request bodies, rules and audit actions: `SCHEDULING_DESIGN.m
 | `GET /api/employees/[userId]/schedule`, `GET /api/availability?scope=team` | `schedule.view_all` |
 | `GET /api/workload` / `GET /api/me/workload` | `workload.view_all` / `workload.view_own` |
 | `GET /api/employees/[userId]/deactivation-impact` | `employees.manage` |
+| `POST /api/me/assignments/[id]/work-reports` | `work_completion.submit_own`, own assignment only (another person's is 404) |
+| `GET /api/me/attendance`, `GET /api/me/performance` | `work_completion.view_own`, own data only |
+| `GET /api/assignments/[id]/attendance`, `GET /api/attendance`, `GET /api/performance`, `GET /api/performance/employees/[userId]` | `work_completion.view_all` |
+| `PUT /api/assignments/[id]/attendance`, `POST /api/work-reports/[id]/review` | `work_completion.manage` |
+
+Employee responses never contain the manager's correction comment, revision history or other people's data.
 
 All `POST`/`PATCH` routes also call `rejectCrossOriginRequest` (matching `Origin`, JSON body only).
 

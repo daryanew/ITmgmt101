@@ -506,6 +506,8 @@ npm.cmd run test:e2e -- --no-build                reuse the current build
   target. Sessions of synthetic users are inserted directly. `.env` is not read and no sign-in guard is changed.
 - One worker, no retries. The files share their records, so run the whole suite, not one file alone.
 - The server uses port 3120. Screenshots are written to `e2e/screenshots` (not committed).
+- `zz-attendance.spec.ts` runs last. It uses past shifts and writes their acceptance straight into the local
+  database, because ended work can no longer be answered through the application.
 - A build made by this command and one made for another database are interchangeable; do not build while a
   server from the same folder is running.
 

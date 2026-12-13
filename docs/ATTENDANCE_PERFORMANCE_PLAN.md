@@ -1,7 +1,8 @@
 # Attendance & Performance: implementation plan
 
-**Status (2026-12-13): approved. Package 1 (migration files and local rehearsal) is complete and waits for SQL
-approval; no Supabase database is migrated.** The implementation clarifications refine two decisions of §9:
+**Status (2026-12-13): implemented (Packages 1-4). Migrations 004-006 are applied to the personal development
+database only; the shared database is not migrated.** What differs from this plan is listed in
+[SCHEDULING_DESIGN.md](SCHEDULING_DESIGN.md) §20.10. The implementation clarifications refine two decisions of §9:
 
 - **Decision 2:** `Assignment.withdrawal` is nullable instead of default false. NULL means not declined, or
   declined before the column existed. Nothing is backfilled, so an old decline is never silently reported as an
@@ -108,8 +109,9 @@ and times only, written in the same transaction.
 | `GET /api/attendance` | manager | queues: to review, not recorded, recorded (paged) |
 | `GET /api/performance`, `GET /api/performance/employees/[userId]` | manager | team and individual |
 
-Additive fields on existing reads: own assignment detail (reports, confirmed values, allowed actions), shift
-assignments (attendance state), workload (confirmed actual, difference, not-recorded count).
+Additive fields on existing reads: own assignment detail (reports, confirmed values, allowed actions) and shift
+assignments (attendance state). The workload reads are unchanged; the workload screens take actual time from the
+performance reads.
 
 Permissions reuse the existing, unused `work_completion.submit_own`, `view_own`, `view_all` and `manage`
 (decision 1). Another person's record answers 404.
