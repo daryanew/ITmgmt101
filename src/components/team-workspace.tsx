@@ -18,6 +18,11 @@ const statusLabels: Record<AssignmentDisplayStatus, string> = {
   CANCELLED: "Cancelled",
 };
 
+function formatDateForInput(value: string | null) {
+  // Due dates are stored as midnight UTC, so the UTC date is the chosen day.
+  return value ? value.slice(0, 10) : "";
+}
+
 // Same limit as the Employee Management name validation.
 const DISPLAY_NAME_MAX = 80;
 
@@ -49,6 +54,11 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
   const [description, setDescription] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
   const [dueAt, setDueAt] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editAssigneeId, setEditAssigneeId] = useState("");
+  const [editDueAt, setEditDueAt] = useState("");
   const [filterAssignee, setFilterAssignee] = useState(initialAssignee);
   const [filterStatus, setFilterStatus] = useState<AssignmentStatus | "">(initialStatus);
   const [loading, setLoading] = useState(true);
@@ -159,6 +169,39 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
       await reload();
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Could not create assignment.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function startEditing(assignment: AssignmentRecord) {
+    setEditingId(assignment.id);
+    setEditTitle(assignment.title);
+    setEditDescription(assignment.description ?? "");
+    setEditAssigneeId(assignment.assigneeId);
+    setEditDueAt(formatDateForInput(assignment.dueAt));
+    setError("");
+    setNotice("");
+  }
+
+  async function saveAssignment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingId) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch(`/api/assignments/${editingId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: editTitle, description: editDescription, assigneeId: editAssigneeId, dueAt: editDueAt }),
+      });
+      if (!response.ok) throw new Error(await getError(response, "Could not update assignment."));
+      setEditingId(null);
+      setNotice("Assignment updated.");
+      await reload();
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Could not update assignment.");
     } finally {
       setSaving(false);
     }
@@ -369,6 +412,45 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
             <div className="assignment-list">
               {visibleAssignments.map((assignment) => (
                 <article className="assignment-card" key={assignment.id}>
+                  {editingId === assignment.id ? (
+                    <form className="workspace-form" onSubmit={saveAssignment}>
+                      <h3>Edit assignment</h3>
+                      <label>
+                        Title
+                        <input maxLength={120} onChange={(event) => setEditTitle(event.target.value)} required value={editTitle} />
+                      </label>
+                      <label>
+                        Details
+                        <textarea maxLength={2000} onChange={(event) => setEditDescription(event.target.value)} rows={3} value={editDescription} />
+                      </label>
+                      <div className="form-row">
+                        <label>
+                          Assign to
+                          <select onChange={(event) => setEditAssigneeId(event.target.value)} required value={editAssigneeId}>
+                            {!activeWorkerIdExists(workers, assignment.assigneeId) && (
+                              <option value={assignment.assigneeId}>{assignment.assignee.displayName} (inactive)</option>
+                            )}
+                            {activeWorkers.map((worker) => (
+                              <option key={worker.id} value={worker.id}>{worker.displayName}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          Due date
+                          <input onChange={(event) => setEditDueAt(event.target.value)} type="date" value={editDueAt} />
+                        </label>
+                      </div>
+                      <div className="form-row">
+                        <button className="primary-button" disabled={saving} type="submit">
+                          {saving ? "Saving…" : "Save changes"}
+                        </button>
+                        <button className="text-button" disabled={saving} onClick={() => setEditingId(null)} type="button">
+                          Discard changes
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
                   <div className="assignment-copy">
                     <span className={`status-pill status-${assignment.status.toLowerCase()}`}>
                       {statusLabels[assignment.status]}
@@ -409,6 +491,9 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
                           ))}
                         </select>
                       </label>
+                      <button className="text-button" disabled={editingId !== null} onClick={() => startEditing(assignment)} type="button">
+                        Edit
+                      </button>
                       {current !== "DONE" && (
                         <button className="text-button" onClick={() => void cancelAssignment(assignment, current)} type="button">
                           Cancel assignment
@@ -417,6 +502,8 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
                       </div>
                     );
                   })()}
+                    </>
+                  )}
                 </article>
               ))}
             </div>

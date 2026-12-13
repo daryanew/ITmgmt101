@@ -145,6 +145,81 @@ export async function createAssignment(actor: Viewer, input: AssignmentCreateInp
 }
 
 /**
+ * Edits title, details, assignee and due date of a simple task
+ * (PATCH /api/assignments/[id]). Managers only. Same lock order and legacy gate
+ * as updateAssignmentStatus: scheduled and cancelled assignments are rejected.
+ */
+export async function updateAssignment(
+  actor: Viewer,
+  assignmentId: string,
+  input: AssignmentCreateInput,
+): Promise<{ assignment: AssignmentRow; changed: boolean; previousAssigneeId: string }> {
+  if (!hasPermission(actor.role, "assignments.manage")) forbidden();
+  const notFound = () => new AssignmentOperationError(404, "Assignment not found.");
+  const concurrent = () =>
+    new AssignmentOperationError(409, "This assignment was changed by someone else. Reload and try again.", "CONCURRENT_CHANGE");
+
+  return prisma.$transaction(async (tx) => {
+    const discovered = await tx.$queryRaw<{ assigneeId: string }[]>`
+      SELECT "assigneeId" FROM "Assignment" WHERE id = ${assignmentId}`;
+    if (!discovered[0]) throw notFound();
+    const previousAssigneeId = discovered[0].assigneeId;
+
+    const users = await tx.$queryRaw<{ id: string; role: string; isActive: boolean }[]>`
+      SELECT id, role::text AS role, "isActive" FROM "User"
+       WHERE id = ${previousAssigneeId} OR id = ${input.assigneeId} OR id = ${actor.id}
+       ORDER BY id
+         FOR SHARE`;
+    const actorRow = users.find((row) => row.id === actor.id);
+    if (!actorRow || !actorRow.isActive || actorRow.role !== actor.role) forbidden();
+
+    const locked = await tx.$queryRaw<{ assigneeId: string; shiftId: string | null; status: string }[]>`
+      SELECT "assigneeId", "shiftId", status::text AS status
+        FROM "Assignment" WHERE id = ${assignmentId} FOR UPDATE`;
+    const current = locked[0];
+    if (!current) throw notFound();
+    if (current.assigneeId !== previousAssigneeId) throw concurrent();
+    if (current.shiftId !== null) {
+      throw new AssignmentOperationError(409, "This is a scheduled assignment. Use the scheduling actions to change it.", "USE_SCHEDULED_ENDPOINT");
+    }
+    if (current.status === "CANCELLED") {
+      throw new AssignmentOperationError(409, "This assignment was cancelled and can no longer be changed.", "ASSIGNMENT_CANCELLED");
+    }
+
+    const previous = await tx.assignment.findUniqueOrThrow({ where: { id: assignmentId }, select: ASSIGNMENT_SELECT });
+    const fields = [
+      previous.title !== input.title && "title",
+      previous.description !== input.description && "description",
+      previous.dueAt?.getTime() !== input.dueAt?.getTime() && "dueAt",
+      previous.assigneeId !== input.assigneeId && "assigneeId",
+    ].filter((field): field is string => Boolean(field));
+    if (fields.length === 0) return { assignment: previous, changed: false, previousAssigneeId };
+
+    // A new assignee must be an active worker; keeping an inactive one is allowed.
+    if (previousAssigneeId !== input.assigneeId) {
+      const next = users.find((row) => row.id === input.assigneeId);
+      if (!next || next.role !== "WORKER" || !next.isActive) {
+        throw new AssignmentOperationError(400, "Choose an active team member.");
+      }
+    }
+
+    const updated = await tx.assignment.update({
+      where: { id: assignmentId },
+      data: { title: input.title, description: input.description, dueAt: input.dueAt, assigneeId: input.assigneeId },
+      select: ASSIGNMENT_SELECT,
+    });
+    // Field names and ids only: task text stays in its own columns.
+    await recordAudit(tx, actor, {
+      action: "assignment.update",
+      entityType: "Assignment",
+      entityId: assignmentId,
+      metadata: { fields, fromAssigneeId: previousAssigneeId, toAssigneeId: input.assigneeId },
+    });
+    return { assignment: updated, changed: true, previousAssigneeId };
+  }, TRANSACTION_OPTIONS);
+}
+
+/**
  * Changes a legacy assignment's progress status (PATCH /api/assignments/[id]).
  *
  *  - Locks follow the global order (§15: User before Assignment): the assignee is

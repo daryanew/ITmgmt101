@@ -131,7 +131,8 @@ async function startServer(slot, env, url) {
 // One server per worker slot, started on first use and bound to that slot's database.
 const bySlot = new Map();
 function serverFor(slot, env, url) {
-  const limited = { ...env, DATABASE_URL: `${url}?connection_limit=10` };
+  // An empty token wins over .env: tests must never call the real Telegram Bot API.
+  const limited = { ...env, DATABASE_URL: `${url}?connection_limit=10`, TELEGRAM_BOT_TOKEN: "" };
   if (!bySlot.has(slot)) bySlot.set(slot, startServer(slot, limited, url));
   return bySlot.get(slot);
 }

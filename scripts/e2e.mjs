@@ -29,6 +29,7 @@ if (!target.ok) {
   console.error(`REFUSED: ${target.reasons.join("; ")}`);
   process.exit(2);
 }
-const env = buildLocalEnv(process.env, target.url);
+// An empty token wins over .env: tests must never call the real Telegram Bot API.
+const env = { ...buildLocalEnv(process.env, target.url), TELEGRAM_BOT_TOKEN: "" };
 if (build) run("build", [path.join("node_modules", "next", "dist", "bin", "next"), "build"], env);
 run("playwright", [path.join("node_modules", "@playwright", "test", "cli.js"), "test", ...args.filter((a) => a !== "--no-build")], env);

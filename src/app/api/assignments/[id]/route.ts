@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { requirePermission, requireUser } from "@/lib/auth/authorize";
-import { assignmentErrorResponse, updateAssignmentStatus } from "@/lib/assignments/service";
-import { isValidAssignmentId, parseAssignmentStatusUpdate } from "@/lib/assignments/validation";
+import { assignmentErrorResponse, updateAssignment, updateAssignmentStatus } from "@/lib/assignments/service";
+import { isValidAssignmentId, parseAssignmentStatusUpdate, parseAssignmentUpdate } from "@/lib/assignments/validation";
 import { rejectCrossOriginRequest } from "@/lib/employees/service";
 import { schedulingErrorResponse } from "@/lib/scheduling/http";
 import { getAssignmentForManager } from "@/lib/scheduling/view-service";
+import { notifyAssignmentChanged, notifyAssignmentStatusChanged } from "@/lib/telegram/notifications";
 
 export const dynamic = "force-dynamic";
 
@@ -23,9 +24,11 @@ export async function GET(_request: Request, context: RouteContext) {
   }
 }
 
-// PATCH /api/assignments/[id]  body: { status, expectedStatus? }
-// Managers: any valid change. Workers: only their own assignments and only the
-// allowed transitions. The assignee is read from the database.
+// PATCH /api/assignments/[id]
+//   { status, expectedStatus? } - progress. Managers: any valid change. Workers:
+//   only their own assignments and only the allowed transitions.
+//   { title, description, assigneeId, dueAt } - assignments.manage, simple tasks.
+// Telegram messages are sent only after a saved change.
 export async function PATCH(request: Request, context: RouteContext) {
   try {
     const crossOrigin = rejectCrossOriginRequest(request);
@@ -44,12 +47,24 @@ export async function PATCH(request: Request, context: RouteContext) {
       return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
     }
 
+    const isDetailsEdit = typeof body === "object" && body !== null && !Array.isArray(body) && !("status" in body) && "title" in body;
+    if (isDetailsEdit) {
+      const details = parseAssignmentUpdate(body);
+      if (!details.ok) {
+        return NextResponse.json({ error: "Please correct the assignment details.", fieldErrors: details.errors }, { status: 400 });
+      }
+      const { previousAssigneeId, ...result } = await updateAssignment(actor, id, details.value);
+      if (result.changed) await notifyAssignmentChanged(result.assignment, previousAssigneeId);
+      return NextResponse.json(result);
+    }
+
     const input = parseAssignmentStatusUpdate(body);
     if (!input.ok) {
       return NextResponse.json({ error: "Choose a valid assignment status.", fieldErrors: input.errors }, { status: 400 });
     }
 
     const result = await updateAssignmentStatus(actor, id, input.value);
+    if (result.changed) await notifyAssignmentStatusChanged(id, input.value.status);
     return NextResponse.json(result);
   } catch (error) {
     const response = assignmentErrorResponse(error);

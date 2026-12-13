@@ -125,6 +125,11 @@ export function parseAssignmentCreate(body: unknown): ValidationResult<Assignmen
   return { ok: true, value: { title, description, assigneeId: assigneeId as string, dueAt } };
 }
 
+/** Validates a PATCH /api/assignments/[id] details update (same allowlist as create). */
+export function parseAssignmentUpdate(body: unknown): ValidationResult<AssignmentCreateInput> {
+  return parseAssignmentCreate(body);
+}
+
 export type AssignmentStatusInput = { status: AssignmentStatus; expectedStatus: AssignmentStatus | null };
 
 /**
