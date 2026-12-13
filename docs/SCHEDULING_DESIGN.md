@@ -847,7 +847,7 @@ owner assumed in §17 and row 11. One Pull Request at the end, from the same bra
 |---|---|---|
 | 1 | Employee Assignment & Workload | done |
 | 2 | Attendance & Performance ([plan](ATTENDANCE_PERFORMANCE_PLAN.md)) | done (§20.10) |
-| 3 | Event Management | migration 007 applied, backend done, screens in progress ([plan](EVENT_MANAGEMENT_PLAN.md)) |
+| 3 | Event Management | done ([plan](EVENT_MANAGEMENT_PLAN.md) §8) |
 | 4 | Management Dashboard | after Event Management |
 
 Telegram integration and final team integration are excluded. The full remote 20-round regression follows
@@ -2016,7 +2016,8 @@ response fields are unchanged; new data is added beside them.
 
 The action flags come from the lifecycle policy (`scheduling/actions.ts`). They only hide or show controls; every
 write is still checked again by the existing services. The offline check "no application code reads audit records"
-now allows exactly one reader, `scheduling/view-service.ts`, and checks that history needs `audit.view`.
+now allows two readers, `scheduling/view-service.ts` and `events/event-views.ts`, and checks that both histories
+need `audit.view`.
 
 ### 23.34 User interface (2026-12-13)
 

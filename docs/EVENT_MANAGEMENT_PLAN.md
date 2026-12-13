@@ -1,8 +1,8 @@
 # Event Management - implementation plan
 
 **Status (2026-12-13):** migration 007 is approved and applied to the personal development database (runbook
-§14.1). Rules R1-R8 are approved. The backend is implemented and tested on the local disposable database; the
-screens are next.
+§14.1). Rules R1-R8 are approved. **Event Management is implemented and verified** (section 8). Management
+Dashboard is not started.
 
 ## 1. What is built on what
 
@@ -94,3 +94,18 @@ Event Management adds nothing for it now. Until that exists, the section reports
 4. Screens with browser and accessibility tests.
 5. Full local regression with 20 rounds, critical personal database suites with 6 rounds, fingerprints before and
    after, documentation. Then one report. Management Dashboard is not started.
+
+## 8. Verification (2026-12-13)
+
+| Check | Result |
+|---|---|
+| Local `run-tests.mjs package` (offline, type check, lint, build, database suites, 20 rounds) | all steps passed; events 110 offline and 80 database/HTTP/race checks |
+| Browser and accessibility tests | 53 of 53, of which 7 for events |
+| Personal database, 6 rounds | shifts 83, scheduled assignments 62, reschedule 48, responses 61, events 80, views 24, attendance 93, locks 31 |
+| Personal database fingerprints of all 13 tables before and after | identical |
+| Read-only scheduling and security verification | 256 of 256, 150 of 150 |
+
+In the first personal database run the attendance suite did not start: the database pooler could not be reached
+while it read the starting state, before it created any data. The data was compared (unchanged) and the suite was
+run once more, where it passed 93 of 93. The other personal database suites of the earlier stages were not run
+again remotely. The full 20-round run on the personal database is due after Management Dashboard.
