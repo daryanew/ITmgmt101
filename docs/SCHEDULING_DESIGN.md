@@ -850,8 +850,8 @@ owner assumed in §17 and row 11. One Pull Request at the end, from the same bra
 | 3 | Event Management | done ([plan](EVENT_MANAGEMENT_PLAN.md) §8) |
 | 4 | Management Dashboard | done ([plan](MANAGEMENT_DASHBOARD_PLAN.md)) |
 
-Telegram integration and final team integration are excluded. The full remote 20-round regression follows
-stage 4, before the Pull Request.
+Telegram integration and final team integration are excluded. The full remote 20-round regression after
+stage 4 passed on 2026-12-13 ([report](FINAL_IMPLEMENTATION_REPORT.md)).
 
 **Event Management scope.** Event → shifts → assignments → attendance and performance. An event has a generated
 id, name, type, optional client name and contact, venue, optional address, planned start and end, responsible

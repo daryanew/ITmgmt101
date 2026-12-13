@@ -1,6 +1,6 @@
 # Management Dashboard - plan and KPI definitions
 
-**Status (2026-12-13):** authorized; in progress.
+**Status (2026-12-13):** built and verified (§5).
 
 ## 1. Approach
 
@@ -58,3 +58,12 @@ a shorter period. It never shows a partial total. Tables and drill-down lists ar
 Offline tests of the definitions, database and HTTP tests (permissions, filters, drill-down counts), browser and
 accessibility tests, then the full local run and the full personal database run, both with 20 rounds, with
 fingerprints of all tables before and after. No push and no Pull Request before the report is reviewed.
+
+**Result (2026-12-13):**
+
+- Local package run with 20 rounds: all steps passed; dashboard 26 offline and 38 database/HTTP checks.
+- Browser and accessibility tests: 58 of 58.
+- Personal database, all 14 database suites with 20 rounds: 684 of 684; fingerprints of all 13 tables identical.
+- Scheduling verification 256 of 256, security verification 150 of 150.
+
+Full report: [FINAL_IMPLEMENTATION_REPORT.md](FINAL_IMPLEMENTATION_REPORT.md).
