@@ -162,6 +162,11 @@ model User {
   createdAttendance    AttendanceRecord[]   @relation("AttendanceCreatedBy")
   attendanceRevisions  AttendanceRevision[] @relation("AttendanceRevisionActor")
 
+  // Event Management back-relations (Prisma-only; no column on the User table).
+  managedEvents   Event[] @relation("EventManager")
+  createdEvents   Event[] @relation("EventCreatedBy")
+  cancelledEvents Event[] @relation("EventCancelledBy")
+
   @@index([role, isActive])
 }
 
@@ -207,7 +212,6 @@ model AuditEvent {
 }
 
 /// Time-boxed operational block (Event -> Shift -> Assignment, D3).
-/// No eventId until the Event module exists (D1).
 model Shift {
   id                      String      @id @default(cuid())
   title                   String
@@ -240,7 +244,12 @@ model Shift {
   requirements      ShiftRequirement[]
   assignments       Assignment[]
 
+  /// NULL for a standalone shift. Event fields are never copied into the shift.
+  eventId String?
+  event   Event?  @relation(fields: [eventId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
   @@index([startsAt])
+  @@index([eventId, startsAt])
 }
 
 /// Required specialization x quantity for one shift.
@@ -454,4 +463,62 @@ model AttendanceRevision {
 
   @@unique([attendanceRecordId, revision])
   @@index([actorId])
+}
+
+// Event Management (docs/EVENT_MANAGEMENT_PLAN.md). An event is the parent of
+// shifts; assignments, attendance and performance are reached through them.
+// There is no equipment column or table: that integration is still pending.
+
+enum EventType {
+  CORPORATE_EVENT
+  CONCERT
+  CONFERENCE
+  PRIVATE_EVENT
+  EXHIBITION
+  OTHER
+}
+
+enum EventStatus {
+  DRAFT
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model Event {
+  id                    String      @id @default(cuid())
+  name                  String
+  type                  EventType
+  status                EventStatus @default(DRAFT)
+  /// Manager-only, like clientContact and internalNotes.
+  clientName            String?
+  clientContact         String?
+  venue                 String
+  address               String?
+  plannedStartAt        DateTime    @db.Timestamptz(3)
+  plannedEndAt          DateTime    @db.Timestamptz(3)
+  /// Responsible manager.
+  managerId             String
+  description           String?
+  technicalRequirements String?
+  internalNotes         String?
+  cancelledAt           DateTime?   @db.Timestamptz(3)
+  cancelledById         String?
+  cancelReason          String?
+  version               Int         @default(0)
+  createdById           String
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  manager     User    @relation("EventManager", fields: [managerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdBy   User    @relation("EventCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  cancelledBy User?   @relation("EventCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  shifts      Shift[]
+
+  @@index([plannedStartAt])
+  @@index([status, plannedStartAt])
+  @@index([managerId])
+  @@index([createdById])
+  @@index([cancelledById])
 }

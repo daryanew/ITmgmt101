@@ -24,7 +24,9 @@ import { checkDevDatabase } from "../src/lib/dev/dev-environment.mjs";
 const SCHEDULING_TABLES = ["Shift", "ShiftRequirement", "SchedulingOverride", "EmployeeUnavailability"];
 // Added by scheduling/005_attendance_schema_and_security.sql, owner-only like the scheduling tables.
 const ATTENDANCE_TABLES = ["WorkReport", "AttendanceRecord", "AttendanceRevision"];
-const OWNER_ONLY_TABLES = [...SCHEDULING_TABLES, ...ATTENDANCE_TABLES];
+// Added by scheduling/007_event_schema_and_security.sql, owner-only as well.
+const EVENT_TABLES = ["Event"];
+const OWNER_ONLY_TABLES = [...SCHEDULING_TABLES, ...ATTENDANCE_TABLES, ...EVENT_TABLES];
 const TABLES = ["User", "AuthSession", "AuditEvent", "EmployeeProfile", "Assignment", ...OWNER_ONLY_TABLES];
 const PUBLIC_ROLES = ["anon", "authenticated"];
 // The scheduling tables grant nothing to service_role either (design M2); only
@@ -49,6 +51,7 @@ const KEY_COLUMN = {
   WorkReport: "id",
   AttendanceRecord: "id",
   AttendanceRevision: "id",
+  Event: "id",
 };
 const BLOCKED_OPERATIONS = [
   ["SELECT", (table) => `SELECT count(*)::int AS n FROM public."${table}"`],

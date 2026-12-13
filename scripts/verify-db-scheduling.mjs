@@ -13,6 +13,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as attendance from "./lib/attendance-db-inventory.mjs";
+import * as events from "./lib/event-db-inventory.mjs";
 import { evaluateTarget, redact, secretsOf } from "./lib/db-target-guard.mjs";
 import * as inv from "./lib/scheduling-db-inventory.mjs";
 
@@ -211,6 +212,27 @@ export async function runSchedulingChecks(url, { baseline = false } = {}) {
           const r = relMap.get(t);
           check("security", `${t} (existing): RLS still enabled`, r?.rls === true);
           check("security", `${t} (existing): ACL unchanged`, r?.acl === EXISTING_TABLE_ACL, r?.acl ?? "");
+        }
+
+        // Migration 007 (Event Management); checked when it has been applied.
+        const [{ hasEvents }] = await q(`SELECT to_regclass('public."Event"') IS NOT NULL AS "hasEvents"`);
+        check("session", `event migration ${hasEvents ? "applied" : "not applied"} (informational)`, true);
+        if (hasEvents) {
+          for (const [name, labels] of Object.entries(events.EVENT_ENUMS)) check("enum", name, JSON.stringify(enumMap[name]) === JSON.stringify(labels));
+          const link = colMap.get(`Shift.${events.SHIFT_ADDED_COLUMN}`);
+          check("column", "Shift.eventId is nullable text without default", link && link.udt === "text" && link.nullable && link.dflt === null);
+          for (const [t, names] of Object.entries(events.EVENT_CHECKS)) {
+            for (const name of names) check("check", name, conMap.get(`${t}.${name}`)?.valid);
+          }
+          for (const [t, name] of events.EVENT_FOREIGN_KEYS) {
+            const r = conMap.get(`${t}.${name}`);
+            check("fk", `${name} RESTRICT/RESTRICT`, r && r.del === "r" && r.upd === "r" && r.valid);
+          }
+          for (const [t, name] of events.EVENT_INDEXES) check("index", name, idxMap.get(name)?.t === t && idxMap.get(name)?.valid);
+          for (const t of events.EVENT_TABLES) {
+            const r = relMap.get(t);
+            check("security", `${t}: RLS, owner-only, no policies`, r && r.rls && !r.force && r.policies === 0 && !r.public_grant && r.acl === "{postgres=arwdDxtm/postgres}", r?.acl ?? "");
+          }
         }
 
         // Data preservation and legacy compatibility (counts only, no personal data).

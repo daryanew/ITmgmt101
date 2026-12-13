@@ -578,3 +578,24 @@ After: `verify-db-scheduling.mjs` 235/235, `verify-db-security.mjs` 138/138. Row
 equal): User 22, EmployeeProfile 22, AuditEvent 1079, all other old tables 0; the three new tables are empty.
 `rollback/002_compensate_scheduling_schema.sql` is unchanged and must not be run without separate approval and
 concurrency protection.
+
+## 14. Event Management migration 007-008
+
+**Status: prepared and rehearsed on the local disposable database (`node scripts/rehearse-events.mjs`, 64/64).
+Not applied to the personal database; it needs approval of the exact SQL. The shared database is never a target.**
+
+1. Stop the local dev server.
+2. Baseline, backup and restore test exactly as in §13.1.
+3. Dry run each file and compare the SHA-256 with the approved one:
+   `node --env-file=.env scripts/db-scheduling-run.mjs --expect-ref kvfultpnrzixxllsxbwl --file <name>`
+4. Run 007, then 008, each with `--execute`.
+5. `verify-db-scheduling.mjs` and `verify-db-security.mjs`, then compare row counts and content with the baseline.
+
+Stop on any refusal, failed condition, lock timeout or unexpected count, and report. Until 007 is applied, do not
+run this branch's application against the database: its Prisma Client expects `Shift.eventId`.
+
+**Locks:** a short ACCESS EXCLUSIVE lock on `Shift` (one nullable column, its foreign key and index) and SHARE ROW
+EXCLUSIVE on `User`; `lock_timeout` makes it fail instead of waiting. No existing row changes.
+
+**Rollback limitations:** `rollback/007_compensate_events.sql` works only while `Event` is empty and no shift is
+linked. After events have been used, going back means restoring the backup, which loses later changes.

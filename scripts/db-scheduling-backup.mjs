@@ -23,6 +23,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateTarget, redact, secretsOf } from "./lib/db-target-guard.mjs";
 import { ATTENDANCE_TABLES } from "./lib/attendance-db-inventory.mjs";
+import { EVENT_TABLES } from "./lib/event-db-inventory.mjs";
 import { EXISTING_TABLES, NEW_TABLES } from "./lib/scheduling-db-inventory.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -112,7 +113,7 @@ function verifyDump(file, pgBin) {
   if (r.status !== 0) fail(`pg_restore --list failed (exit ${r.status}): the archive is not readable`);
   const assessment = assessToc(r.stdout);
   // Every later table the archive defines must come with its data.
-  for (const table of [...NEW_TABLES, ...ATTENDANCE_TABLES]) {
+  for (const table of [...NEW_TABLES, ...ATTENDANCE_TABLES, ...EVENT_TABLES]) {
     if (new RegExp(`\\bTABLE public ${table}\\b`).test(r.stdout) && !new RegExp(`\\bTABLE DATA public ${table}\\b`).test(r.stdout)) {
       assessment.errors.push(`table data ${table} missing`);
     }

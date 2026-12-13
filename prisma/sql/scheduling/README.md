@@ -23,6 +23,16 @@ Attendance migrations (runbook §13). **Applied to the personal development data
 
 `node scripts/rehearse-attendance.mjs` repeats the local rehearsal.
 
+Event Management migration (runbook §14). **Prepared and rehearsed locally; not applied to any remote database.**
+
+| Order | File | Transaction | Purpose |
+|---|---|---|---|
+| 1 | `007_event_schema_and_security.sql` | one atomic transaction | two enums, `Event`, `Shift.eventId`, constraints, indexes, RLS, revokes, postconditions |
+| 2 | `008_verify_events.sql` | READ ONLY, rolled back | verification |
+| — | `rollback/007_compensate_events.sql` | one transaction | compensation for 007, only while no event exists and no shift is linked, with explicit confirmation |
+
+`node scripts/rehearse-events.mjs` repeats the local rehearsal.
+
 - Run only through `scripts/db-scheduling-run.mjs` (target guard, file allowlist, SHA-256, redacted output).
 - 001 has no rollback: PostgreSQL cannot drop an enum value.
 - There is deliberately no script that disables RLS or restores privileges on the new tables.

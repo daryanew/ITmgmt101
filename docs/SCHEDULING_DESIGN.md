@@ -23,7 +23,7 @@ Related: [ROLES_AND_PERMISSIONS.md](ROLES_AND_PERMISSIONS.md),
 
 | # | Decision |
 |---|---|
-| D1 | Build the Shift layer now; integrate with the Event module (owned by another team member) later. No duplicate Event/Order module. **No `eventId` column or API field until the Event model exists** — arbitrary, unvalidated Event IDs are never accepted. Standalone shifts work without an Event. |
+| D1 | Build the Shift layer now; integrate with the Event module (owned by another team member) later. No duplicate Event/Order module. **No `eventId` column or API field until the Event model exists** — arbitrary, unvalidated Event IDs are never accepted. Standalone shifts work without an Event. **Update 2026-12-13:** Member 2 now owns Event Management; the Event model and `Shift.eventId` are added by migration 007 ([EVENT_MANAGEMENT_PLAN.md](EVENT_MANAGEMENT_PLAN.md)). |
 | D2 | Business time zone **Asia/Tashkent (UTC+5)** for scheduling, calendar dates, reporting periods, input interpretation, workload, late withdrawal and conflict detection. New timestamps use PostgreSQL `timestamptz`. Never the browser's time zone. Weeks start on Monday. Legacy `dueAt` behaviour is unchanged. |
 | D3 | Event → Shift → Assignment. An Event has many Shifts; a Shift has many Assignments; an Assignment belongs to one employee. Legacy assignments without a shift are preserved. A Shift is a time-boxed block of operational work (setup, operation, dismantling, transport-only, other). |
 | D4 | A structured decline reason is mandatory (`SCHEDULE_CONFLICT`, `ILLNESS`, `PERSONAL`, `LACKS_SKILL`, `TRAVEL`, `OTHER`). A comment is mandatory only for `OTHER`. Employees are never asked for diagnoses or sensitive personal details. Validated identically in UI, API, service and database. |
@@ -849,7 +849,7 @@ owner assumed in §17 and row 11. One Pull Request at the end, from the same bra
 |---|---|---|
 | 1 | Employee Assignment & Workload | done |
 | 2 | Attendance & Performance ([plan](ATTENDANCE_PERFORMANCE_PLAN.md)) | done (§20.10) |
-| 3 | Event Management | approved scope below, needs separate authorization to start |
+| 3 | Event Management | authorized 2026-12-13; migration 007 rehearsed locally, awaiting SQL approval ([plan](EVENT_MANAGEMENT_PLAN.md)) |
 | 4 | Management Dashboard | after Event Management |
 
 Telegram integration and final team integration are excluded. The full remote 20-round regression follows

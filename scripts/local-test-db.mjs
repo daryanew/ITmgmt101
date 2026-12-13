@@ -4,6 +4,7 @@
 //
 //   node scripts/local-test-db.mjs            (re)create the databases
 //   node scripts/local-test-db.mjs --scheduling-only   stop before the attendance migrations (rehearsal)
+//   node scripts/local-test-db.mjs --without-events    stop before the event migration (rehearsal)
 //   node scripts/local-pg-test.mjs destroy    remove the whole cluster
 //
 // Parity with Supabase is checked by scripts/verify-env-parity.mjs.
@@ -20,6 +21,7 @@ const PSQL = "C:\\Tools\\pgsql-17.12\\pgsql\\bin\\psql.exe";
 const TEST_ROOT = path.join(os.homedir(), "iosis-pg-test");
 const BASE_COMMIT = "b842725"; // schema before the Stage 2 migrations
 const ATTENDANCE = process.argv.includes("--scheduling-only") ? [] : ["scheduling/004_assignment_status_not_performed.sql", "scheduling/005_attendance_schema_and_security.sql"];
+const EVENTS = ATTENDANCE.length === 0 || process.argv.includes("--without-events") ? [] : ["scheduling/007_event_schema_and_security.sql"];
 
 const run = (args, options = {}) => spawnSync(process.execPath, args, { cwd: ROOT, encoding: "utf8", ...options });
 const fail = (message) => {
@@ -82,7 +84,7 @@ try {
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
-for (const file of ["secure-data-api.sql", "secure-assignment.sql", "secure-employee-profile.sql", "scheduling/001_assignment_status_cancelled.sql", "scheduling/002_scheduling_schema_and_security.sql", ...ATTENDANCE]) {
+for (const file of ["secure-data-api.sql", "secure-assignment.sql", "secure-employee-profile.sql", "scheduling/001_assignment_status_cancelled.sql", "scheduling/002_scheduling_schema_and_security.sql", ...ATTENDANCE, ...EVENTS]) {
   apply(readFileSync(path.join(ROOT, "prisma", "sql", file), "utf8"));
 }
 // Bystander rows: every suite must leave accounts and audit history it did not create untouched.

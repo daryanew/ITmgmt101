@@ -27,6 +27,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerHooks } from "node:module";
 import * as att from "./lib/attendance-db-inventory.mjs";
+import * as evt from "./lib/event-db-inventory.mjs";
 import * as inv from "./lib/scheduling-db-inventory.mjs";
 
 registerHooks({
@@ -46,6 +47,8 @@ const SQL_DIR = path.join(ROOT, "prisma", "sql", "scheduling");
 const BASE_COMMIT = "b8427253ef024635bf925ddae7180f84e4887597";
 /** The schema before the attendance migrations (the plan commit). */
 const ATTENDANCE_BASE_COMMIT = "c252141";
+/** The schema before the event migration (Attendance & Performance verified). */
+const EVENT_BASE_COMMIT = "4757e25";
 const DUMMY_URL = "postgresql://offline:offline@127.0.0.1:1/offline";
 
 const results = [];
@@ -107,6 +110,7 @@ const codeRollback = stripComments(files.rollback);
 const temp = mkdtempSync(path.join(tmpdir(), "iosis-sched-"));
 let diff = "";
 let attendanceDiff = "";
+let eventDiff = "";
 let schedulingSchema = "";
 try {
   const base = spawnSync("git", ["show", `${BASE_COMMIT}:prisma/schema.prisma`], { cwd: ROOT, encoding: "utf8" });
@@ -128,7 +132,14 @@ try {
   const r = migrateDiff(basePath, middlePath);
   check("diff", "offline prisma migrate diff succeeded", r.status === 0, r.stderr);
   diff = r.stdout ?? "";
-  const later = migrateDiff(middlePath, path.join(ROOT, "prisma", "schema.prisma"));
+  const attended = spawnSync("git", ["show", `${EVENT_BASE_COMMIT}:prisma/schema.prisma`], { cwd: ROOT, encoding: "utf8" });
+  check("diff", "schema before the event migration readable", attended.status === 0, attended.stderr);
+  const attendedPath = path.join(temp, "attendance.prisma");
+  writeFileSync(attendedPath, attended.stdout);
+  const newest = migrateDiff(attendedPath, path.join(ROOT, "prisma", "schema.prisma"));
+  check("events", "offline prisma migrate diff succeeded", newest.status === 0, newest.stderr);
+  eventDiff = newest.stdout ?? "";
+  const later = migrateDiff(middlePath, attendedPath);
   check("attendance", "offline prisma migrate diff succeeded", later.status === 0, later.stderr);
   attendanceDiff = later.stdout ?? "";
 } finally {
@@ -350,6 +361,47 @@ check("scope", "no secrets in the SQL files", !/postgres(ql)?:\/\/|supabase\.co|
   const stage2Index = s002.find((s) => s.startsWith('CREATE UNIQUE INDEX "Assignment_active_team_lead"'));
   check("attendance", "compensation restores the Team Lead index of 002 verbatim", sBack.includes(stage2Index));
   check("attendance", "no secrets in the files", !/postgres(ql)?:\/\/|supabase\.co|pooler\.supabase|password\s*=/i.test(f004 + f005 + f006 + fRollback));
+}
+
+// ---------------------------------------------------------------------------
+// 6. Event migration 007, its verification 008 and compensation
+// ---------------------------------------------------------------------------
+{
+  const [f007, f008] = evt.EVENT_MIGRATION_FILES.map((f) => read(SQL_DIR, f));
+  const fRollback = read(SQL_DIR, ...evt.EVENT_ROLLBACK_FILE.split("/"));
+  const [s007, s008, sBack] = [f007, f008, fRollback].map(statements);
+  const [c007, c008, cBack] = [f007, f008, fRollback].map(stripComments);
+  const parts = statements(eventDiff);
+  check("events", "diff has the expected 14 statements", parts.length === 14, String(parts.length));
+  check("events", "diff has no destructive statement", parts.every((s) => !DESTRUCTIVE.test(noStrings(s))));
+  const missing = parts.filter((s) => !s007.includes(s));
+  check("events", "every diff statement appears verbatim in 007", missing.length === 0, missing.slice(0, 3).join(" | "));
+  const shaped = s007.filter((s) => /^(CREATE TYPE|CREATE TABLE "|CREATE (UNIQUE )?INDEX "[^"]+(_idx|_key)" ON "|ALTER TABLE "[^"]+" ADD CONSTRAINT "[^"]+_fkey"|ALTER TABLE "[^"]+" ADD COLUMN)/.test(s));
+  check("events", "007 has no Prisma-managed statement beyond the diff", shaped.every((s) => parts.includes(s)));
+  for (const [name, labels] of Object.entries(evt.EVENT_ENUMS)) {
+    check("events", `${name}: inventory = generated enum`, eq(labels, Object.values($Enums[name] ?? {})));
+  }
+  for (const name of Object.values(evt.EVENT_CHECKS).flat()) {
+    check("events", `${name} created, asserted and verified`, c007.includes(`"${name}" CHECK`) && c007.includes(`.${name}'`) && c008.includes(`.${name}'`));
+  }
+  for (const [table, name] of evt.EVENT_FOREIGN_KEYS) {
+    check("events", `${name}: RESTRICT and verified`, new RegExp(`ADD CONSTRAINT "${name}" FOREIGN KEY .* ON DELETE RESTRICT ON UPDATE RESTRICT;`).test(c007) && c008.includes(`'${table}.${name}'`));
+  }
+  for (const [, name] of evt.EVENT_INDEXES) check("events", `${name} created and verified`, c007.includes(`INDEX "${name}"`) && c008.includes(`'${name}'`));
+  for (const table of evt.EVENT_TABLES) {
+    check("events", `007 secures ${table}`, s007.includes(`ALTER TABLE public."${table}" ENABLE ROW LEVEL SECURITY;`) && s007.includes(`REVOKE ALL ON TABLE public."${table}" FROM anon, authenticated, service_role, PUBLIC;`));
+  }
+  const replaced = s007.filter((s) => DESTRUCTIVE.test(noStrings(s)) && !s.startsWith("CREATE TEMP") && !s.startsWith("DO $"));
+  check("events", "007 drops and replaces nothing", replaced.length === 0, replaced.join(" | "));
+  check("events", "007: one transaction with timeouts", s007.filter((s) => s === "BEGIN;").length === 1 && s007.at(-1) === "COMMIT;" && /SET LOCAL lock_timeout/.test(c007) && /SET LOCAL statement_timeout/.test(c007));
+  check("events", "007: no GRANT, CASCADE, IF EXISTS, policy or RLS switch-off", !/\bGRANT\b|\bCASCADE\b|CREATE POLICY|DISABLE ROW LEVEL SECURITY|FORCE ROW LEVEL SECURITY/i.test(noStrings(c007)) && !DDL_IF_EXISTS.test(noStrings(c007)));
+  check("events", "008 is read only and ends with ROLLBACK", s008[0] === "BEGIN TRANSACTION READ ONLY;" && s008.at(-1) === "ROLLBACK;");
+  check("events", "compensation needs confirmation and refuses used objects", /iosis\.confirm_compensate_007/.test(cBack) && /restore from backup instead/.test(cBack) && /are linked to an event/.test(cBack));
+  const locked = cBack.indexOf(`LOCK TABLE public."Event", public."Shift", public."User" IN ACCESS EXCLUSIVE MODE;`);
+  check("events", "compensation locks before it counts", /BEGIN ISOLATION LEVEL READ COMMITTED;/.test(cBack) && locked > 0 && locked < cBack.indexOf("count(*)"));
+  check("events", "compensation never grants, cascades or disables RLS", !/\bGRANT\b|\bCASCADE\b|DISABLE ROW LEVEL SECURITY/i.test(cBack) && sBack.at(-1) === "COMMIT;");
+  check("events", "no equipment or inventory object", !/CREATE (TABLE|TYPE)[^;]*(Equipment|Inventory|Allocation)|ADD COLUMN[^;]*(equipment|inventory)/i.test(c007));
+  check("events", "no secrets in the files", !/postgres(ql)?:\/\/|supabase\.co|pooler\.supabase|password\s*=/i.test(f007 + f008 + fRollback));
 }
 
 const failed = results.filter((r) => !r.ok);

@@ -32,6 +32,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildGuardedEnv, evaluateTarget, redact, secretsOf } from "./lib/db-target-guard.mjs";
 import { ATTENDANCE_MIGRATION_FILES, ATTENDANCE_ROLLBACK_FILE } from "./lib/attendance-db-inventory.mjs";
+import { EVENT_MIGRATION_FILES, EVENT_ROLLBACK_FILE } from "./lib/event-db-inventory.mjs";
 import { MIGRATION_FILES, ROLLBACK_FILES } from "./lib/scheduling-db-inventory.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -42,9 +43,10 @@ const PRISMA_CLI = path.join(ROOT, "node_modules", "prisma", "build", "index.js"
 const ROLLBACK_CONFIRM_SQL = {
   [ROLLBACK_FILES[0]]: "SET iosis.confirm_compensate_002 = 'DROP-NEW-SCHEDULING-OBJECTS';\n",
   [ATTENDANCE_ROLLBACK_FILE]: "SET iosis.confirm_compensate_005 = 'DROP-ATTENDANCE-OBJECTS';\n",
+  [EVENT_ROLLBACK_FILE]: "SET iosis.confirm_compensate_007 = 'DROP-EVENT-OBJECTS';\n",
 };
 /** Verification files run with read-only rules. */
-const READ_ONLY_FILES = ["003_verify_scheduling.sql", "006_verify_attendance.sql"];
+const READ_ONLY_FILES = ["003_verify_scheduling.sql", "006_verify_attendance.sql", "008_verify_events.sql"];
 
 function fail(message) {
   console.error(`REFUSED: ${message}`);
@@ -97,8 +99,8 @@ function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.file) fail("--file is required");
 
-  const rollbacks = [...ROLLBACK_FILES, ATTENDANCE_ROLLBACK_FILE];
-  const allowed = [...MIGRATION_FILES, ...ATTENDANCE_MIGRATION_FILES, ...rollbacks];
+  const rollbacks = [...ROLLBACK_FILES, ATTENDANCE_ROLLBACK_FILE, EVENT_ROLLBACK_FILE];
+  const allowed = [...MIGRATION_FILES, ...ATTENDANCE_MIGRATION_FILES, ...EVENT_MIGRATION_FILES, ...rollbacks];
   const normalized = args.file.replace(/\\/g, "/");
   if (!allowed.includes(normalized)) fail(`--file must be one of: ${allowed.join(", ")}`);
   const isRollback = rollbacks.includes(normalized);
