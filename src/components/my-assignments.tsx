@@ -4,11 +4,12 @@ import { useCallback, useEffect, useState } from "react";
 import { workerStatusOptions } from "@/lib/assignments/validation";
 import {
   isAssignmentStatus,
+  type AssignmentDisplayStatus,
   type AssignmentRecord,
   type AssignmentStatus,
 } from "@/lib/operations-types";
 
-const statusLabels: Record<AssignmentStatus, string> = {
+const statusLabels: Record<AssignmentDisplayStatus, string> = {
   TODO: "To do",
   IN_PROGRESS: "In progress",
   DONE: "Done",
@@ -50,7 +51,7 @@ export function MyAssignments() {
     void reload();
   }, [reload]);
 
-  async function updateStatus(assignment: AssignmentRecord, status: AssignmentStatus) {
+  async function updateStatus(assignment: AssignmentRecord, expectedStatus: AssignmentStatus, status: AssignmentStatus) {
     setError("");
     try {
       const response = await fetch(`/api/assignments/${assignment.id}`, {
@@ -58,7 +59,7 @@ export function MyAssignments() {
         headers: { "Content-Type": "application/json" },
         // expectedStatus lets the server reject the change if the assignment
         // was updated elsewhere since this list was loaded.
-        body: JSON.stringify({ status, expectedStatus: assignment.status }),
+        body: JSON.stringify({ status, expectedStatus }),
       });
       if (!response.ok) throw new Error(await getError(response, "Could not update assignment."));
       await reload();
@@ -97,26 +98,35 @@ export function MyAssignments() {
                   </p>
                 )}
               </div>
-              {workerStatusOptions(assignment.status).length > 1 ? (
-                <label className="status-control">
-                  <span>Update status</span>
-                  <select
-                    aria-label={`Update status for ${assignment.title}`}
-                    value={assignment.status}
-                    onChange={(event) => {
-                      if (isAssignmentStatus(event.target.value)) {
-                        void updateStatus(assignment, event.target.value);
-                      }
-                    }}
-                  >
-                    {workerStatusOptions(assignment.status).map((value) => (
-                      <option key={value} value={value}>{statusLabels[value]}</option>
-                    ))}
-                  </select>
-                </label>
-              ) : (
-                <p className="status-control status-final">Completed. Ask a manager to reopen it.</p>
-              )}
+              {(() => {
+                const current = assignment.status;
+                // Cancelled assignments are read-only (§23.6).
+                if (!isAssignmentStatus(current)) {
+                  return <p className="status-control status-final">Cancelled. This assignment can no longer be changed.{assignment.cancelReason ? ` Reason: ${assignment.cancelReason}` : ""}</p>;
+                }
+                const options = workerStatusOptions(current);
+                if (options.length <= 1) {
+                  return <p className="status-control status-final">Completed. Ask a manager to reopen it.</p>;
+                }
+                return (
+                  <label className="status-control">
+                    <span>Update status</span>
+                    <select
+                      aria-label={`Update status for ${assignment.title}`}
+                      value={current}
+                      onChange={(event) => {
+                        if (isAssignmentStatus(event.target.value)) {
+                          void updateStatus(assignment, current, event.target.value);
+                        }
+                      }}
+                    >
+                      {options.map((value) => (
+                        <option key={value} value={value}>{statusLabels[value]}</option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              })()}
             </article>
           ))}
         </div>

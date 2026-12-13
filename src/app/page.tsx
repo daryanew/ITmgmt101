@@ -3,15 +3,19 @@ import { getDevSignInOptions, isDevAuthAvailable } from "@/lib/auth/dev-auth";
 import { parseRole } from "@/lib/auth/permissions";
 import { getCurrentUser } from "@/lib/auth/session";
 import { AppHeader, MANAGER_NAV, WORKER_NAV } from "@/components/app-header";
+import { Dashboard } from "@/components/dashboard/dashboard";
+import { EmployeeHome } from "@/components/my/assignments";
 import { MyAssignments } from "@/components/my-assignments";
 import { SignIn } from "@/components/sign-in";
 import { SignOutButton } from "@/components/sign-out-button";
 
 const managerModules: { title: string; detail: string; status: string; href?: string }[] = [
+  { title: "Schedule", detail: "Plan shifts, staff them and follow the answers", status: "Open calendar", href: "/schedule" },
+  { title: "Workload", detail: "Compare planned time across the team", status: "Open report", href: "/workload" },
   { title: "Employees", detail: "Directory, profiles and employee registration", status: "Open directory", href: "/employees" },
   { title: "Assignments", detail: "Create, allocate and track assigned work", status: "Open workspace", href: "/team" },
   { title: "Equipment", detail: "Availability and condition tracking", status: "Coming soon" },
-  { title: "Operations", detail: "Events and activity overview", status: "Coming soon" },
+  { title: "Events", detail: "Plan events with their shifts, staffing and attendance", status: "Open events", href: "/events" },
 ];
 
 export default async function HomePage() {
@@ -26,7 +30,7 @@ export default async function HomePage() {
   // never fall through to the worker workspace.
   switch (parseRole(user.role)) {
     case "MANAGER":
-      return <ManagerWorkspace displayName={user.displayName} />;
+      return <ManagerWorkspace />;
     case "WORKER":
       return <WorkerWorkspace displayName={user.displayName} />;
     default:
@@ -34,22 +38,19 @@ export default async function HomePage() {
   }
 }
 
-function ManagerWorkspace({ displayName }: { displayName: string }) {
+function ManagerWorkspace() {
   return (
     <main className="page-shell">
       <AppHeader nav={MANAGER_NAV} />
-      <section className="welcome">
-        <p className="eyebrow">MANAGER WORKSPACE</p>
-        <h1>Good to have you here, {displayName}.</h1>
-        <p className="subheading">Your operations workspace is ready to grow with your team.</p>
-      </section>
+      <Dashboard />
+      <h2 className="module-heading">Modules</h2>
       <section className="module-grid" aria-label="Operations modules">
         {managerModules.map((module, index) => {
           const content = (
             <>
               <span className="module-index">0{index + 1}</span>
               <div>
-                <h2>{module.title}</h2>
+                <h3>{module.title}</h3>
                 <p>{module.detail}</p>
               </div>
               <span className={`module-status${module.href ? " module-status-live" : ""}`}>{module.status}</span>
@@ -66,7 +67,7 @@ function ManagerWorkspace({ displayName }: { displayName: string }) {
           );
         })}
       </section>
-      <footer className="page-footer">IOSIS OPERATIONS HUB <span>FOUNDATION PREVIEW</span></footer>
+      <footer className="page-footer">IOSIS OPERATIONS HUB <span>TIMES ARE ASIA/TASHKENT</span></footer>
     </main>
   );
 }
@@ -75,11 +76,12 @@ function WorkerWorkspace({ displayName }: { displayName: string }) {
   return (
     <main className="page-shell">
       <AppHeader nav={WORKER_NAV} />
-      <section className="welcome">
+      <section className="welcome compact">
         <p className="eyebrow">WORKER WORKSPACE</p>
         <h1>Welcome, {displayName}.</h1>
-        <p className="subheading">Your assignments and status updates are here.</p>
+        <p className="subheading">Your shifts, answers and tasks. Times are Tashkent time.</p>
       </section>
+      <EmployeeHome />
       <MyAssignments />
       <footer className="page-footer">IOSIS OPERATIONS HUB <span>FOUNDATION PREVIEW</span></footer>
     </main>

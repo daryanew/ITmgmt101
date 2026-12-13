@@ -2,6 +2,7 @@
 import { prisma } from "@/lib/prisma";
 import { sendTelegramMessage } from "@/lib/telegram/bot";
 import { createAssignmentCallbackData } from "@/lib/telegram/callbacks";
+import { TELEGRAM_RESPONSES_ENABLED } from "@/lib/telegram/availability";
 
 type NewAssignment = {
   id: string;
@@ -77,10 +78,12 @@ async function sendAssignmentInvitation(
     );
   }
 
-  lines.push("", "Please accept or decline this assignment:");
+  if (TELEGRAM_RESPONSES_ENABLED) {
+    lines.push("", "Please accept or decline this assignment:");
+  }
 
   try {
-    await sendTelegramMessage(telegramId, lines.join("\n"), {
+    await sendTelegramMessage(telegramId, lines.join("\n"), !TELEGRAM_RESPONSES_ENABLED ? undefined : {
       inline_keyboard: [
         [
           {

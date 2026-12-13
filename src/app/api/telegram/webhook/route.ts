@@ -3,9 +3,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 
+import { respondToAssignment } from "@/lib/telegram/pending-responses";
 import {
-  respondToAssignment,
-} from "@/lib/assignments/service";
+  TELEGRAM_RESPONSES_DISABLED_MESSAGE,
+  TELEGRAM_RESPONSES_ENABLED,
+} from "@/lib/telegram/availability";
 
 import {
   verifyAssignmentCallbackData,
@@ -91,13 +93,15 @@ async function handleSchedule(message: TelegramMessage) {
   const assignments = await prisma.assignment.findMany({
     where: {
       assigneeId: employee.id,
+      // Simple tasks only. Shift assignments need their times, places and
+      // cancellation state, which this message does not show yet.
+      shiftId: null,
       status: { in: ["TODO", "IN_PROGRESS"] },
     },
     select: {
       title: true,
       description: true,
       status: true,
-      responseStatus: true,
       dueAt: true,
     },
     orderBy: { createdAt: "desc" },
@@ -107,7 +111,7 @@ async function handleSchedule(message: TelegramMessage) {
   if (assignments.length === 0) {
     await sendTelegramMessage(
       chatId,
-      "You don't have any pending assignments right now. Great work!",
+      "You don't have any open tasks right now. Shifts are shown in the IOSIS app.",
     );
     return;
   }
@@ -128,7 +132,7 @@ async function handleSchedule(message: TelegramMessage) {
   const lines = [
     `📅 ${employee.displayName}'s IOSIS schedule`,
     "",
-    `You have ${assignments.length} active assignment(s):`,
+    `You have ${assignments.length} active task(s). Shifts are shown in the IOSIS app.`,
     "",
   ];
 
@@ -136,7 +140,6 @@ async function handleSchedule(message: TelegramMessage) {
     lines.push(
       `${index + 1}. ${assignment.title}`,
       `Progress: ${assignment.status.replace("_", " ")}`,
-      `Response: ${assignment.responseStatus.replace("_", " ")}`,
     );
 
     if (assignment.dueAt) {
@@ -188,7 +191,7 @@ async function handleMessage(message: TelegramMessage) {
   if (command === "/help") {
     await sendTelegramMessage(
       chatId,
-      "IOSIS Bot commands:\n\n/start - Check your account connection\n/help - Show available commands\n/schedule - View your active assignments\n/declinecomment - Submit an explanation when selecting OTHER as a decline reason",
+      "IOSIS Bot commands:\n\n/start - Check your account connection\n/help - Show available commands\n/schedule - View your active assignments",
     );
     return;
   }
@@ -199,6 +202,10 @@ async function handleMessage(message: TelegramMessage) {
   }
 
   if (command === "/declinecomment") {
+    if (!TELEGRAM_RESPONSES_ENABLED) {
+      await sendTelegramMessage(chatId, TELEGRAM_RESPONSES_DISABLED_MESSAGE);
+      return;
+    }
     await handleDeclineComment(message, text);
     return;
   }
@@ -463,7 +470,10 @@ export async function POST(request: NextRequest) {
     if (update.callback_query) {
       const data = update.callback_query.data ?? "";
 
-      if (data.startsWith("a:")) {
+      if (!TELEGRAM_RESPONSES_ENABLED && (data.startsWith("a:") || data.startsWith("r:"))) {
+        // Buttons already sent to people must not change anything.
+        await answerTelegramCallback(update.callback_query.id, TELEGRAM_RESPONSES_DISABLED_MESSAGE);
+      } else if (data.startsWith("a:")) {
         await handleAssignmentCallback(update.callback_query);
       } else if (data.startsWith("r:")) {
         await handleDeclineReasonCallback(update.callback_query);

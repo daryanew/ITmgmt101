@@ -55,6 +55,10 @@ export const OWN_PERMISSIONS = [
   "workload.view_own",
   "work_completion.view_own",
   "work_completion.submit_own",
+  // Scheduling (docs/SCHEDULING_DESIGN.md §14, U5): a worker manages their own
+  // unavailability. A separate write permission, so a read permission is never
+  // used for writes.
+  "availability.manage_own",
 ] as const;
 
 export type Permission = (typeof MANAGEMENT_PERMISSIONS)[number] | (typeof OWN_PERMISSIONS)[number];
@@ -110,6 +114,20 @@ export const RECORD_ACCESS = {
   schedule: {
     read: { any: "schedule.view_all", own: "schedule.view_own" },
     manage: { any: "schedule.manage" },
+  },
+  // Employee unavailability (time off). Owner = EmployeeUnavailability.userId
+  // from the database. Managers read and manage everyone's; a worker only their own.
+  availability: {
+    read: { any: "schedule.view_all", own: "schedule.view_own" },
+    manage: { any: "schedule.manage", own: "availability.manage_own" },
+  },
+  // Crew of one shift (N3: display name, Team Lead flag and duty only). A worker
+  // may read it only when the database shows them on that shift: pass the
+  // viewer's id as owner only in that case (see canViewShiftCrew in
+  // src/lib/scheduling/access.ts). Crew changes are assignment management.
+  shiftCrew: {
+    read: { any: "schedule.view_all", own: "schedule.view_own" },
+    manage: { any: "assignments.manage" },
   },
   equipment: {
     read: { any: "equipment.view_all", own: "equipment.view_own" },

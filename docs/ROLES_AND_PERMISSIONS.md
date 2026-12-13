@@ -39,6 +39,7 @@ The application has exactly two system roles, defined by the Prisma enum `UserRo
 | `workload.view_own` | ✅ | ✅ | read, own |
 | `work_completion.view_own` | — | ✅ | read, own |
 | `work_completion.submit_own` | — | ✅ | write: report completion of own work |
+| `availability.manage_own` | — | ✅ | write: manage own unavailability (time off). Added in scheduling Stage 3.1 (design U5). Managers use `schedule.manage`. |
 
 ### Read is not write
 
@@ -54,6 +55,8 @@ Record-level rules are listed in `RECORD_ACCESS` in `permissions.ts`, with read 
 | `equipment` | `equipment.view_all` or own + `equipment.view_own` | `manage` (`equipment.manage`) |
 | `workload` | `workload.view_all` or own + `workload.view_own` | `manage` (`workload.manage`) |
 | `workCompletion` | `work_completion.view_all` or own + `work_completion.view_own` | `submit` (own + `work_completion.submit_own`), `manage` (`work_completion.manage`) |
+| `availability` | `schedule.view_all` or own + `schedule.view_own` (owner = `EmployeeUnavailability.userId`) | `manage` (`schedule.manage`, or own + `availability.manage_own`) |
+| `shiftCrew` | `schedule.view_all` or own + `schedule.view_own`, where "own" means the database shows the viewer on that shift (`canViewShiftCrew`). Workers see only display name, Team Lead flag and duty (N3). | `manage` (`assignments.manage`) |
 
 ### Implemented routes and their permissions
 
@@ -70,6 +73,51 @@ Record-level rules are listed in `RECORD_ACCESS` in `permissions.ts`, with read 
 | `GET /api/assignments` | `assignments.view_all`, or `assignments.view_own` filtered to the signed-in user | — |
 | `POST /api/assignments` | `assignments.manage`; assignee must be an active WORKER | `assignment.create` |
 | `PATCH /api/assignments/[id]` | `assignment.updateStatus` (owner from the database) + transition rules | `assignment.status_change` |
+
+Scheduling routes (request bodies, rules and audit actions: `SCHEDULING_DESIGN.md` §23.16-23.30):
+
+| Route | Permission / rule |
+|---|---|
+| `GET /api/shifts`, `GET /api/shifts/[id]`, `GET /api/shifts/[id]/staffing` | `schedule.view_all` |
+| `POST /api/shifts`, `PATCH /api/shifts/[id]`, shift `cancel`, `requirements`, `long-duration-ack`, `reschedule` (and preview) | `schedule.manage` |
+| `POST /api/shifts/[id]/assignments`, `team-lead`; `GET /api/shifts/[id]/recommendations` | `assignments.manage` |
+| `GET /api/shifts/[id]/crew` | `shiftCrew.read` |
+| Assignment `cancel`, `reassign`, `conflicts`, `overrides`, `travel-cover`, `timing`, `end` | `assignments.manage` |
+| Assignment `respond`, `progress` | own assignment, or `assignments.manage` |
+| `GET`/`POST /api/availability`, `PATCH`/`DELETE /api/availability/[id]` | `availability` records (own, or manager) |
+| `GET /api/me/schedule`, `GET /api/me/assignments/[id]` | `schedule.view_own` |
+| `GET /api/shifts/[id]/assignments`, `GET /api/assignments/[id]` | `assignments.view_all` |
+| `GET /api/assignments/[id]/history` | `audit.view` |
+| `GET /api/employees/[userId]/schedule`, `GET /api/availability?scope=team` | `schedule.view_all` |
+| `GET /api/workload` / `GET /api/me/workload` | `workload.view_all` / `workload.view_own` |
+| `GET /api/employees/[userId]/deactivation-impact` | `employees.manage` |
+| `POST /api/me/assignments/[id]/work-reports` | `work_completion.submit_own`, own assignment only (another person's is 404) |
+| `GET /api/me/attendance`, `GET /api/me/performance` | `work_completion.view_own`, own data only |
+| `GET /api/assignments/[id]/attendance`, `GET /api/attendance`, `GET /api/performance`, `GET /api/performance/employees/[userId]` | `work_completion.view_all` |
+| `PUT /api/assignments/[id]/attendance`, `POST /api/work-reports/[id]/review` | `work_completion.manage` |
+
+Employee responses never contain the manager's correction comment, revision history or other people's data.
+
+Event routes (rules: `EVENT_MANAGEMENT_PLAN.md`):
+
+| Route | Permission / rule |
+|---|---|
+| `GET /api/events`, `GET /api/events/managers`, `GET /api/events/[id]` | `schedule.view_all` |
+| `POST /api/events`, `PATCH /api/events/[id]`, `POST /api/events/[id]/status`, `GET`/`POST /api/events/[id]/cancel`, `POST /api/events/[id]/shifts`, `DELETE /api/events/[id]/shifts/[shiftId]` | `schedule.manage` |
+| `GET /api/events/[id]/history` | `audit.view` |
+
+Employees have no event route. Their own assignment reads (`schedule.view_own`) include name, type, status, venue,
+address, times, responsible manager's name, description, technical requirements and `stillExpected`. They never
+include the client, internal notes, the cancellation reason, other people or totals.
+
+Management Dashboard routes and pages (definitions: `MANAGEMENT_DASHBOARD_PLAN.md`). Read-only, managers only:
+
+| Route | Permission / rule |
+|---|---|
+| `GET /api/dashboard`, `GET /api/dashboard/items`, page `/dashboard/items` | `schedule.view_all`, and in the service also `workload.view_all` and `work_completion.view_all` |
+
+The manager's home page shows the dashboard; an employee's home page is unchanged. The dashboard returns no client
+data, notes, comments, override reasons or Telegram ids.
 
 All `POST`/`PATCH` routes also call `rejectCrossOriginRequest` (matching `Origin`, JSON body only).
 

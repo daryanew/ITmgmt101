@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AppHeader, MANAGER_NAV, WORKER_NAV } from "@/components/app-header";
 import { EmployeeProfileView } from "@/components/employees/employee-profile";
+import { EmployeeScheduling } from "@/components/scheduling/employee-schedule";
 import { AuthorizationError } from "@/lib/auth/authorize";
 import { requirePageUser } from "@/lib/auth/page-guards";
 import { hasPermission } from "@/lib/auth/permissions";
@@ -65,6 +66,7 @@ export default async function EmployeeProfilePage({ params }: PageProps) {
         assignmentsHref={assignmentsHref}
         employee={employee}
       />
+      {hasPermission(viewer.role, "schedule.manage") && employee.role === "WORKER" && <EmployeeScheduling employeeId={employee.id} />}
       <footer className="page-footer">IOSIS OPERATIONS HUB <span>FOUNDATION PREVIEW</span></footer>
     </main>
   );

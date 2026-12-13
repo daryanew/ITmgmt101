@@ -2,7 +2,7 @@
 
 :root {
   --ink: #17231f;
-  --muted: #78837e;
+  --muted: #5c6861;
   --paper: #f5f6f1;
   --green: #b6ed72;
   --line: #e2e6df;
@@ -319,7 +319,7 @@ h1 {
   color: #99a39b;
 }
 
-.module-card h2,
+.module-card h3,
 .worker-empty h2 {
   margin: 0 0 7px;
   font-size: 18px;
@@ -598,6 +598,18 @@ h1 {
 .status-done {
   background: #e8f4dc;
   color: #526e3d;
+}
+
+.status-not_performed {
+  background: #f9e3de;
+  color: #842c1d;
+}
+
+/* Cancelled legacy assignments are read-only (docs/SCHEDULING_DESIGN.md §23.6). */
+.status-cancelled {
+  background: #efefef;
+  color: #6f6f6f;
+  text-decoration: line-through;
 }
 
 .assignment-section .empty-state,

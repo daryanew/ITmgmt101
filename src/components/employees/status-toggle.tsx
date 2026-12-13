@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { DeactivationImpact } from "@/components/employees/deactivation-impact";
 
 type StatusToggleProps = {
   employeeId: string;
@@ -57,6 +58,7 @@ export function StatusToggle({ employeeId, isActive, isSelf }: StatusToggleProps
           ? "Deactivating signs the employee out everywhere and blocks new sign-ins."
           : "Activating allows the employee to sign in again. They will need to sign in anew."}
       </p>
+      {isActive && (confirming || error) && <DeactivationImpact employeeId={employeeId} />}
       {confirming ? (
         <div className="form-actions">
           <button className={isActive ? "button-danger" : "button-primary"} disabled={pending} onClick={submit} type="button">
