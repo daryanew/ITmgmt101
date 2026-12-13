@@ -88,16 +88,21 @@ export function toPerformanceRow(row: Prisma.AssignmentGetPayload<{ select: type
 /** Work can be recorded somewhat away from its plan, so rows are read with a margin. */
 const MARGIN_MS = 31 * DAY_MS;
 
+/** The scheduled, not cancelled assignments of `userIds` that the indicators of a period can read. */
+export function performanceRowsWhere(userIds: readonly string[], period: Period) {
+  return {
+    assigneeId: { in: [...userIds] },
+    shiftId: { not: null },
+    status: { not: "CANCELLED" },
+    plannedStartAt: { lt: new Date(period.end + MARGIN_MS) },
+    plannedEndAt: { gt: new Date(period.start - MARGIN_MS) },
+  } satisfies Prisma.AssignmentWhereInput;
+}
+
 async function load(userIds: readonly string[], period: Period) {
   const facts = await loadWorkloadFacts(prisma, userIds, period);
   const rows = await prisma.assignment.findMany({
-    where: {
-      assigneeId: { in: [...userIds] },
-      shiftId: { not: null },
-      status: { not: "CANCELLED" },
-      plannedStartAt: { lt: new Date(period.end + MARGIN_MS) },
-      plannedEndAt: { gt: new Date(period.start - MARGIN_MS) },
-    },
+    where: performanceRowsWhere(userIds, period),
     select: PERFORMANCE_ROW_SELECT,
     orderBy: { id: "asc" },
   });

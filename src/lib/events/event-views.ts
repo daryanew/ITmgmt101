@@ -18,7 +18,7 @@ import { ASSIGNMENT_FACTS_SELECT, SHIFT_SELECT, toAssignmentFacts, type Assignme
 import { listShiftStaffing } from "../scheduling/view-service";
 import { shiftFate } from "./cancellation";
 import { assertEventId, assertEventPermission, loadCancellationShifts, type EventActor } from "./event-service";
-import { EVENT_ALWAYS, actualEventMs, plannedEventMs } from "./hours";
+import { EVENT_ALWAYS, eventHours } from "./hours";
 import { EVENT_TRANSITIONS, MAX_EVENT_SHIFTS, isOpenEvent } from "./types";
 import { EVENT_PAGE_SIZE, type EventListFilters } from "./validation";
 
@@ -52,7 +52,7 @@ const DETAIL_SELECT = {
   updatedAt: true,
 } satisfies Prisma.EventSelect;
 
-const managerView = (m: { id: string; displayName: string; isActive: boolean; role: string }) => ({
+export const managerView = (m: { id: string; displayName: string; isActive: boolean; role: string }) => ({
   id: m.id,
   displayName: m.displayName,
   /** R7: a deactivated manager stays responsible until someone changes it. */
@@ -107,6 +107,19 @@ export async function listEventManagers(actor: EventActor) {
   return { managers };
 }
 
+/** Totals of the shifts of one event that are not cancelled. */
+export function staffingTotals(shifts: ReadonlyArray<{ required: number; missing: number; confirmed: number; tentative: number; teamLead: string }>) {
+  const totals = { shifts: shifts.length, required: 0, missing: 0, confirmed: 0, tentative: 0, shiftsWithoutConfirmedLead: 0 };
+  for (const s of shifts) {
+    totals.required += s.required;
+    totals.missing += s.missing;
+    totals.confirmed += s.confirmed;
+    totals.tentative += s.tentative;
+    if (s.teamLead !== "CONFIRMED") totals.shiftsWithoutConfirmedLead += 1;
+  }
+  return totals;
+}
+
 /** Attendance, completion and working time of the event's assignments. */
 async function loadWorkSummary(eventId: string) {
   const rows = await prisma.assignment.findMany({
@@ -123,10 +136,8 @@ async function loadWorkSummary(eventId: string) {
   }
 
   const now = Date.now();
-  const hours = { plannedMs: 0, confirmedPlannedMs: 0, actualMs: 0, recordedPlannedMs: 0, approximate: false };
   const attendance = { accepted: 0, ended: 0, recorded: 0, notRecorded: 0, full: 0, partial: 0, noShow: 0, excused: 0 };
   const completion = { done: 0, notPerformed: 0, open: 0, doneUnconfirmed: 0 };
-  let anyRecord = false;
   for (const person of people.values()) {
     const i = employeeIndicators(person.facts, person.rows, EVENT_ALWAYS, now);
     attendance.accepted += i.accepted;
@@ -141,30 +152,12 @@ async function loadWorkSummary(eventId: string) {
     completion.notPerformed += i.completion.notPerformed;
     completion.open += i.completion.open;
     completion.doneUnconfirmed += i.completion.doneUnconfirmed;
-
-    hours.plannedMs += plannedEventMs(person.facts);
-    hours.confirmedPlannedMs += plannedEventMs(person.facts.filter((f) => f.response === "ACCEPTED"));
-    const records = person.rows.flatMap((r) => (r.record ? [r.record] : []));
-    if (records.length === 0) continue;
-    anyRecord = true;
-    const actual = actualEventMs(records);
-    hours.actualMs += actual.ms;
-    hours.approximate ||= actual.approximate;
-    const recorded = new Set(records.map((r) => r.assignmentId));
-    hours.recordedPlannedMs += plannedEventMs(person.facts.filter((f) => recorded.has(f.id)));
   }
   const reportsAwaitingReview = await prisma.workReport.count({ where: { status: "SUBMITTED", assignment: { is: { shift: { is: { eventId } } } } } });
   return {
     // Someone who only declined is not involved.
     people: [...people.values()].filter((p) => p.facts.some((f) => f.response !== "DECLINED")).length,
-    hours: {
-      plannedMs: hours.plannedMs,
-      confirmedPlannedMs: hours.confirmedPlannedMs,
-      /** null = nothing recorded: unknown, which is not zero. */
-      actualMs: anyRecord ? hours.actualMs : null,
-      recordedPlannedMs: anyRecord ? hours.recordedPlannedMs : null,
-      approximate: hours.approximate,
-    },
+    hours: eventHours([...people.values()].map((p) => ({ facts: p.facts, records: p.rows.flatMap((r) => (r.record ? [r.record] : [])) }))),
     attendance: { ...attendance, reportsAwaitingReview },
     completion,
   };
@@ -179,16 +172,7 @@ export async function getEvent(actor: EventActor, eventId: string) {
   const shifts = found.map(toManagerShiftDto);
   const staffing = await listShiftStaffing(actor, shifts.map((s) => ({ id: s.id, headcount: s.headcount, requirements: s.requirements })));
 
-  const planned = found.filter((s) => s.status === "PLANNED");
-  const totals = { shifts: planned.length, required: 0, missing: 0, confirmed: 0, tentative: 0, shiftsWithoutConfirmedLead: 0 };
-  for (const shift of planned) {
-    const s = staffing[shift.id];
-    totals.required += s.required;
-    totals.missing += s.missing;
-    totals.confirmed += s.confirmed;
-    totals.tentative += s.tentative;
-    if (s.teamLead !== "CONFIRMED") totals.shiftsWithoutConfirmedLead += 1;
-  }
+  const totals = staffingTotals(found.filter((s) => s.status === "PLANNED").map((s) => staffing[s.id]));
 
   const open = isOpenEvent(event.status);
   const start = event.plannedStartAt.getTime();

@@ -25,10 +25,10 @@ const NPM = process.platform === "win32" ? "npm.cmd" : "npm";
 
 export const OFFLINE = [
   "workload", "permissions", "assignments", "assignment-summary", "employees", "dev-auth", "scheduling-sql", "db-target-guard", "legacy-gate",
-  "scheduling-service", "shifts", "deactivation", "availability", "scheduled-assignments", "conflicts", "responses", "staffing", "reschedule", "reporting", "views", "attendance", "events",
+  "scheduling-service", "shifts", "deactivation", "availability", "scheduled-assignments", "conflicts", "responses", "staffing", "reschedule", "reporting", "views", "attendance", "events", "dashboard",
 ];
 /** Longest first, so that parallel workers stay busy. */
-export const DATABASE = ["shifts", "conflicts", "scheduled-assignments", "reschedule", "responses", "availability", "staffing", "deactivation", "events", "attendance", "reporting", "views", "locks"];
+export const DATABASE = ["shifts", "conflicts", "scheduled-assignments", "reschedule", "responses", "availability", "staffing", "deactivation", "events", "dashboard", "attendance", "reporting", "views", "locks"];
 const WITHOUT_HTTP = new Set(["locks"]);
 const MODES = { dev: { rounds: 6, local: true }, package: { rounds: 20, local: true }, integration: { rounds: 6, local: false }, final: { rounds: 20, local: false } };
 

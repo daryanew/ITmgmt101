@@ -17,6 +17,31 @@ import { computeEmployeeWorkload } from "../workload/calculate";
 /** The whole supported scheduling range: an event's hours are not cut by a period. */
 export const EVENT_ALWAYS: Interval = { start: Date.UTC(1999, 11, 31), end: Date.UTC(2100, 0, 2) };
 
+/** Working time of an event: per person, then added up. */
+export function eventHours(people: Iterable<{ facts: readonly AssignmentFacts[]; records: readonly RecordFacts[] }>) {
+  const hours = { plannedMs: 0, confirmedPlannedMs: 0, actualMs: 0, recordedPlannedMs: 0, approximate: false };
+  let anyRecord = false;
+  for (const { facts, records } of people) {
+    hours.plannedMs += plannedEventMs(facts);
+    hours.confirmedPlannedMs += plannedEventMs(facts.filter((f) => f.response === "ACCEPTED"));
+    if (records.length === 0) continue;
+    anyRecord = true;
+    const actual = actualEventMs(records);
+    hours.actualMs += actual.ms;
+    hours.approximate ||= actual.approximate;
+    const recorded = new Set(records.map((r) => r.assignmentId));
+    hours.recordedPlannedMs += plannedEventMs(facts.filter((f) => recorded.has(f.id)));
+  }
+  return {
+    plannedMs: hours.plannedMs,
+    confirmedPlannedMs: hours.confirmedPlannedMs,
+    /** null = nothing recorded: unknown, which is not zero. */
+    actualMs: anyRecord ? hours.actualMs : null,
+    recordedPlannedMs: anyRecord ? hours.recordedPlannedMs : null,
+    approximate: hours.approximate,
+  };
+}
+
 export function plannedEventMs(facts: readonly AssignmentFacts[]): number {
   return facts.length === 0 ? 0 : computeEmployeeWorkload(facts, EVENT_ALWAYS).occupiedMs;
 }

@@ -316,6 +316,19 @@ export async function loadOverrideRecords(tx: RepositoryClient, assignmentId: st
   return rows.map((row) => toOverrideRecord(row as OverrideFactsRow));
 }
 
+/** The overrides of several assignments in one query, per assignment id. */
+export async function loadOverrideRecordsFor(tx: RepositoryClient, assignmentIds: readonly string[]): Promise<Map<string, OverrideRecord[]>> {
+  const rows = assignmentIds.length
+    ? await tx.schedulingOverride.findMany({ where: { assignmentId: { in: [...assignmentIds] } }, select: OVERRIDE_FACTS_SELECT, orderBy: { id: "asc" } })
+    : [];
+  const byAssignment = new Map<string, OverrideRecord[]>();
+  for (const row of rows) {
+    const record = toOverrideRecord(row as OverrideFactsRow);
+    byAssignment.set(record.subjectId, [...(byAssignment.get(record.subjectId) ?? []), record]);
+  }
+  return byAssignment;
+}
+
 export async function loadProfileSpecializations(tx: RepositoryClient, userId: string): Promise<string[]> {
   const profile = await tx.employeeProfile.findUnique({ where: { userId }, select: { specializations: true } });
   return profile?.specializations ?? [];
