@@ -1,7 +1,7 @@
 # Telegram bot (PR #3): proposed conflict resolution and integration
 
-**Status (2026-12-13):** proposal only. Nothing has been merged, resolved or integrated. Each step below needs
-separate approval.
+**Status (2026-12-13):** decision A and the security requirements (§3) are approved. Still a proposal: nothing has been
+merged, resolved or integrated, and each step in §6 needs separate authorization.
 
 ## 1. Situation
 
@@ -29,22 +29,44 @@ Merged as it is, the bot branch would **not work on our database**:
 2. It offers `CANCELLED` as a status. The database requires cancellation time, author and reason with it.
 3. It writes `declineReason`, which does not exist here.
 
-## 3. Recommendation
+## 3. Approach and decisions
 
 **This branch's lifecycle stays the only one. The bot becomes a client of its services** and writes nothing to
 assignments itself. The scheduling services were built for this: they take an actor and parsed input, not an
 HTTP request.
 
-### One decision needed first
+### Approved decisions (user, 2026-12-13)
 
-Should **simple tasks** also ask for accept and decline?
+1. **Only scheduled shift assignments require acceptance or decline.**
+2. **Simple tasks send Telegram notifications and keep their existing progress lifecycle**, with no acceptance.
+   No schema or business-rule change follows.
+3. **Our assignment lifecycle, database fields, scheduling rules, central permissions and audit are the single
+   source of truth.** The bot reuses our services and implements no assignment state change of its own.
+4. **Two security risks must be closed as part of the integration** (requirements below).
 
-- **A (recommended): no.** The bot asks for answers on shift assignments; for simple tasks it only sends
-  notifications. No schema or business-rule change.
-- **B: yes.** Needs a new migration that loosens `Assignment_lifecycle_chk` and new rules for conflicts,
-  reassignment and history of task answers. It should be designed and approved separately.
+### Security requirements
 
-The rest of this document assumes A.
+**Stale buttons must not confirm outdated details.**
+
+- A button is signed over the assignment, the decision, the assignee, the assignment version and the details the
+  message showed (times, travel, duty, shift and event title, venue). The webhook recomputes the signature from
+  current data; a difference means the button is refused and the current details are sent with new buttons.
+- The service receives the expected version and repeats the check inside its transaction, so a change between the
+  check and the save is refused too. Details that do not change the assignment version need the same check there
+  (a small optional precondition on our service).
+- The decline-reason buttons are only offered if the first button is still current, and are signed the same way.
+  The `/declinecomment` command must carry the same signed value: an assignment id alone is not enough.
+
+**Forwarded buttons must not let another person respond.**
+
+- The person is identified only by the sender of the Telegram call (never by message text or chat), matched to an
+  active account.
+- That account must be the assignment's assignee, whatever its role; the manager's "on behalf" path is not
+  reachable from the bot. The assignee is read from the database, not from the button.
+- Private chats only. A refused press changes nothing and reveals no assignment details.
+
+Tests for both: a press after a schedule, duty, venue or title change; a repeated press; another employee and a
+manager pressing a forwarded button; a forged or altered button.
 
 ## 4. The eight conflicting files
 
@@ -64,17 +86,17 @@ The rest of this document assumes A.
 | Area | Change |
 |---|---|
 | Webhook, accept and decline | Call `respondToAssignment` from `lib/scheduling/response-service`. Show the person its refusal (conflict needs a manager decision, shift cancelled, already answered) instead of "please try again". |
-| Who may press | Require that the person pressing **is the assignee**. Our service also lets a manager answer on behalf, so without this a manager pressing a forwarded button would answer for the employee. Handle private chats only. |
-| Buttons | Include the assignment version, so a button sent before a schedule change cannot accept the new times. Telegram allows 64 bytes: shorten the reason codes inside the button. Today buttons never expire. |
+| Who may press | Assignee only, private chats only (§3). Our service also lets a manager answer on behalf, so the bot must not reach that path. |
+| Buttons | Signed over the current details (§3). Nothing is added to the button text, so it stays within Telegram's 64 bytes. Today buttons never expire. |
 | `/schedule` | Use `listOwnSchedule`, so shift times and places are shown (today only due date and status). |
-| `/declinecomment` | Same service call; `OTHER` keeps its required comment. |
-| Notifications | Accept and Decline buttons only for shift assignments. Also notify on shift assignment, schedule change that needs a new answer, cancellation and reassignment, always after the database change has succeeded. |
+| `/declinecomment` | Same service call, with the signed value of §3; `OTHER` keeps its required comment. |
+| Notifications | Accept and Decline buttons only for shift assignments. Simple tasks: a notification without buttons. Also notify on shift assignment, schedule change that needs a new answer, cancellation and reassignment, always after the database change has succeeded. |
 | Audit | Remove the decline comment from audit entries (manager-only text must stay in its column). Record delivery failures through the audit allowlist with a code, not the raw error text. |
 | `.env.example`, `package.json` | Keep both sides. The two new secrets are set by whoever deploys; `.env` is not changed by this work. |
 
 ## 6. Order of work, after approval
 
-1. Agree decision A or B with the bot's developer.
+1. Tell the bot's developer about the approved decisions.
 2. Merge `origin/main` into an integration branch made from this branch; resolve as in §4. No change to `main`.
 3. Adapt the bot (§5).
 4. Test: our whole regression unchanged, plus webhook tests with a fake Telegram (wrong secret, unknown and
