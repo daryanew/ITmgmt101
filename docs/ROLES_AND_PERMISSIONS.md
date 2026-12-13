@@ -98,6 +98,18 @@ Scheduling routes (request bodies, rules and audit actions: `SCHEDULING_DESIGN.m
 
 Employee responses never contain the manager's correction comment, revision history or other people's data.
 
+Event routes (rules: `EVENT_MANAGEMENT_PLAN.md`):
+
+| Route | Permission / rule |
+|---|---|
+| `GET /api/events`, `GET /api/events/managers`, `GET /api/events/[id]` | `schedule.view_all` |
+| `POST /api/events`, `PATCH /api/events/[id]`, `POST /api/events/[id]/status`, `GET`/`POST /api/events/[id]/cancel`, `POST /api/events/[id]/shifts`, `DELETE /api/events/[id]/shifts/[shiftId]` | `schedule.manage` |
+| `GET /api/events/[id]/history` | `audit.view` |
+
+Employees have no event route. Their own assignment reads (`schedule.view_own`) include name, type, status, venue,
+address, times, responsible manager's name, description, technical requirements and `stillExpected`. They never
+include the client, internal notes, the cancellation reason, other people or totals.
+
 All `POST`/`PATCH` routes also call `rejectCrossOriginRequest` (matching `Origin`, JSON body only).
 
 ## Mandatory rules for every business endpoint

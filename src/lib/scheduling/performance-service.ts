@@ -6,6 +6,7 @@
 // appear only for the team as a whole, cannot be filtered to a person, and only
 // when at least three different people declined.
 
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { hasPermission, type Permission } from "../auth/permissions";
 import { DAY_MS, type Period } from "../time/business-time";
@@ -23,6 +24,67 @@ const periodView = (period: Period) => ({
   lastDate: period.lastDate,
 });
 
+export const PERFORMANCE_ROW_SELECT = {
+  id: true,
+  assigneeId: true,
+  status: true,
+  responseStatus: true,
+  plannedStartAt: true,
+  plannedEndAt: true,
+  travelBeforeMinutes: true,
+  travelAfterMinutes: true,
+  lateAcceptance: true,
+  lateWithdrawal: true,
+  withdrawal: true,
+  declineReasonCode: true,
+  shift: { select: { kind: true } },
+  attendance: true,
+  workReports: { where: { status: { not: "SUPERSEDED" } }, orderBy: { version: "desc" }, take: 1 },
+} satisfies Prisma.AssignmentSelect;
+
+/** One scheduled assignment as the indicators read it. */
+export function toPerformanceRow(row: Prisma.AssignmentGetPayload<{ select: typeof PERFORMANCE_ROW_SELECT }>): PerformanceRow {
+  const record = row.attendance;
+  const report = row.workReports[0];
+  return {
+    id: row.id,
+    status: row.status,
+    responseStatus: row.responseStatus,
+    schedule: {
+      plannedStart: (row.plannedStartAt as Date).getTime(),
+      plannedEnd: (row.plannedEndAt as Date).getTime(),
+      travelBeforeMinutes: row.travelBeforeMinutes,
+      travelAfterMinutes: row.travelAfterMinutes,
+    },
+    lateAcceptance: row.lateAcceptance,
+    lateWithdrawal: row.lateWithdrawal,
+    withdrawal: row.withdrawal,
+    record: record
+      ? {
+          assignmentId: row.id,
+          outcome: record.outcome,
+          transport: row.shift?.kind === "TRANSPORT",
+          actualStartAt: record.actualStartAt?.getTime() ?? null,
+          actualEndAt: record.actualEndAt?.getTime() ?? null,
+          breakMinutes: record.breakMinutes,
+          travelBeforeMinutes: record.actualTravelBeforeMinutes,
+          travelAfterMinutes: record.actualTravelAfterMinutes,
+          workingMinutes: record.actualWorkingMinutes,
+        }
+      : null,
+    report: report
+      ? {
+          actualStartAt: report.actualStartAt.getTime(),
+          actualEndAt: report.actualEndAt.getTime(),
+          breakMinutes: report.breakMinutes,
+          travelBeforeMinutes: report.actualTravelBeforeMinutes,
+          travelAfterMinutes: report.actualTravelAfterMinutes,
+          workingMinutes: report.reportedWorkingMinutes,
+        }
+      : null,
+  };
+}
+
 /** Work can be recorded somewhat away from its plan, so rows are read with a margin. */
 const MARGIN_MS = 31 * DAY_MS;
 
@@ -36,71 +98,17 @@ async function load(userIds: readonly string[], period: Period) {
       plannedStartAt: { lt: new Date(period.end + MARGIN_MS) },
       plannedEndAt: { gt: new Date(period.start - MARGIN_MS) },
     },
-    select: {
-      id: true,
-      assigneeId: true,
-      status: true,
-      responseStatus: true,
-      plannedStartAt: true,
-      plannedEndAt: true,
-      travelBeforeMinutes: true,
-      travelAfterMinutes: true,
-      lateAcceptance: true,
-      lateWithdrawal: true,
-      withdrawal: true,
-      declineReasonCode: true,
-      shift: { select: { kind: true } },
-      attendance: true,
-      workReports: { where: { status: { not: "SUPERSEDED" } }, orderBy: { version: "desc" }, take: 1 },
-    },
+    select: PERFORMANCE_ROW_SELECT,
     orderBy: { id: "asc" },
   });
   const byPerson = new Map<string, PerformanceRow[]>(userIds.map((id) => [id, []]));
   const declines: Array<{ employeeId: string; reasonCode: string }> = [];
   for (const row of rows) {
-    const record = row.attendance;
-    const report = row.workReports[0];
     const start = (row.plannedStartAt as Date).getTime();
     if (row.responseStatus === "DECLINED" && row.declineReasonCode && start >= period.start && start < period.end) {
       declines.push({ employeeId: row.assigneeId, reasonCode: row.declineReasonCode });
     }
-    byPerson.get(row.assigneeId)?.push({
-      id: row.id,
-      status: row.status,
-      responseStatus: row.responseStatus,
-      schedule: {
-        plannedStart: start,
-        plannedEnd: (row.plannedEndAt as Date).getTime(),
-        travelBeforeMinutes: row.travelBeforeMinutes,
-        travelAfterMinutes: row.travelAfterMinutes,
-      },
-      lateAcceptance: row.lateAcceptance,
-      lateWithdrawal: row.lateWithdrawal,
-      withdrawal: row.withdrawal,
-      record: record
-        ? {
-            assignmentId: row.id,
-            outcome: record.outcome,
-            transport: row.shift?.kind === "TRANSPORT",
-            actualStartAt: record.actualStartAt?.getTime() ?? null,
-            actualEndAt: record.actualEndAt?.getTime() ?? null,
-            breakMinutes: record.breakMinutes,
-            travelBeforeMinutes: record.actualTravelBeforeMinutes,
-            travelAfterMinutes: record.actualTravelAfterMinutes,
-            workingMinutes: record.actualWorkingMinutes,
-          }
-        : null,
-      report: report
-        ? {
-            actualStartAt: report.actualStartAt.getTime(),
-            actualEndAt: report.actualEndAt.getTime(),
-            breakMinutes: report.breakMinutes,
-            travelBeforeMinutes: report.actualTravelBeforeMinutes,
-            travelAfterMinutes: report.actualTravelAfterMinutes,
-            workingMinutes: report.reportedWorkingMinutes,
-          }
-        : null,
-    });
+    byPerson.get(row.assigneeId)?.push(toPerformanceRow(row));
   }
   const now = Date.now();
   const indicators = (id: string) => employeeIndicators(facts.get(id) ?? [], byPerson.get(id) ?? [], period, now);

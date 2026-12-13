@@ -27,6 +27,7 @@ import {
   loadReferencedDuties,
   loadShift,
 } from "./repository";
+import { MAX_EVENT_SHIFTS, isOpenEvent } from "../events/types";
 import {
   SHIFT_PAGE_SIZE,
   type LongDurationAckInput,
@@ -65,7 +66,7 @@ function assertShiftId(shiftId: string): void {
 }
 
 /** Locks the actor (and any assignees) in ONE statement and revalidates the actor. */
-async function lockActor(locks: LockSession, actor: ShiftActor, assigneeIds: readonly string[], mode: typeof LOCK.share | typeof LOCK.noKeyUpdate): Promise<void> {
+export async function lockActor(locks: LockSession, actor: ShiftActor, assigneeIds: readonly string[], mode: typeof LOCK.share | typeof LOCK.noKeyUpdate): Promise<void> {
   const users = await locks.users([actor.id, ...assigneeIds], mode);
   const row = users.byId.get(actor.id);
   if (!row || !row.isActive || row.role !== actor.role) throw forbidden();
@@ -169,6 +170,7 @@ export async function createShift(actor: ShiftActor, input: ShiftCreateInput) {
   assertPermission(actor, "schedule.manage");
   assertRequirementsFit(input.requirements, input.headcount);
   return runSchedulingTransaction(async ({ tx, locks }) => {
+    if (input.eventId) await requireOpenEventWithRoom(tx, locks, input.eventId);
     await lockActor(locks, actor, [], LOCK.share);
     const { requirements, ...fields } = input;
     const { id } = await tx.shift.create({ data: { ...fields, createdById: actor.id }, select: { id: true } });
@@ -188,10 +190,23 @@ export async function createShift(actor: ShiftActor, input: ShiftCreateInput) {
         endsAt: shift.endsAt.toISOString(),
         headcount: shift.headcount,
         requirementCodes: requirements.map((r) => r.specialization),
+        ...(input.eventId ? { eventId: input.eventId } : {}),
       },
     });
     return { shift: toManagerShiftDto(shift), warnings: createWarnings(shift) };
   });
+}
+
+/** Locks the event and checks that it can take another shift (R4). */
+export async function requireOpenEventWithRoom(tx: Tx, locks: LockSession, eventId: string) {
+  const event = (await locks.events([eventId], LOCK.noKeyUpdate)).byId.get(eventId);
+  if (!event) throw new SchedulingError("NOT_FOUND", "Event not found.");
+  if (!isOpenEvent(event.status)) {
+    throw new SchedulingError("INVALID_STATE", "Shifts cannot be added to a completed or cancelled event.", { reason: "EVENT_CLOSED" });
+  }
+  if ((await tx.shift.count({ where: { eventId } })) >= MAX_EVENT_SHIFTS) {
+    throw new SchedulingError("INVALID_STATE", `An event can have at most ${MAX_EVENT_SHIFTS} shifts.`, { reason: "TOO_MANY_SHIFTS", limit: MAX_EVENT_SHIFTS });
+  }
 }
 
 const UPDATABLE_FIELDS = ["title", "locationLabel", "kind", "complexity", "headcount", "notes"] as const;
@@ -307,34 +322,48 @@ export async function cancelShift(actor: ShiftActor, shiftId: string, input: Shi
     const active = await lockActiveStaffing(tx, locks, actor, shiftId, { lockAssignees: false });
     requireMutable(before, input.expectedVersion);
 
-    const now = new Date();
-    const cancellation = { cancelledAt: now, cancelledById: actor.id, cancelReason: input.cancelReason };
-    const ids = active.map((a) => a.id);
-    await assertNoReportAwaitingReview(tx, ids);
-    if (ids.length > 0) {
-      await tx.assignment.updateMany({
-        where: { id: { in: ids } },
-        data: { status: "CANCELLED", ...cancellation, version: { increment: 1 } },
-      });
-    }
-    const updated = await tx.shift.update({
-      where: { id: shiftId },
+    const [updated] = await writeShiftCancellation(tx, locks, actor, [{ id: shiftId, active }], input.cancelReason);
+    return { shift: toManagerShiftDto(updated), cancelledAssignmentIds: active.map((a) => a.id) };
+  });
+}
+
+/**
+ * Cancels shifts and their active assignments, with one audit record each. The
+ * shifts and the listed assignments must already be locked. The reason is copied
+ * to every cancelled assignment, so the affected employees can read it.
+ */
+export async function writeShiftCancellation(
+  tx: Tx,
+  locks: LockSession,
+  actor: ShiftActor,
+  shifts: ReadonlyArray<{ id: string; active: ReadonlyArray<{ id: string; status: string }> }>,
+  cancelReason: string,
+) {
+  const cancellation = { cancelledAt: new Date(), cancelledById: actor.id, cancelReason };
+  const ids = shifts.flatMap((s) => s.active.map((a) => a.id));
+  await assertNoReportAwaitingReview(tx, ids);
+  if (ids.length > 0) {
+    await tx.assignment.updateMany({
+      where: { id: { in: ids } },
+      data: { status: "CANCELLED", ...cancellation, version: { increment: 1 } },
+    });
+  }
+  const updated = [];
+  const entries: SchedulingAuditEntry[] = [];
+  for (const shift of shifts) {
+    const row = await tx.shift.update({
+      where: { id: shift.id },
       data: { status: "CANCELLED", ...cancellation, version: { increment: 1 } },
       select: SHIFT_SELECT,
     });
-    await recordSchedulingAudits(locks, actor, [
-      { action: "shift.cancel", entityType: "Shift", entityId: shiftId, metadata: { cancelledAssignmentIds: ids, version: updated.version } },
-      ...active.map(
-        (a): SchedulingAuditEntry => ({
-          action: "assignment.cancel",
-          entityType: "Assignment",
-          entityId: a.id,
-          metadata: { from: a.status, shiftId, viaShiftCancel: true },
-        }),
-      ),
-    ]);
-    return { shift: toManagerShiftDto(updated), cancelledAssignmentIds: ids };
-  });
+    updated.push(row);
+    entries.push({ action: "shift.cancel", entityType: "Shift", entityId: shift.id, metadata: { cancelledAssignmentIds: shift.active.map((a) => a.id), version: row.version } });
+    for (const a of shift.active) {
+      entries.push({ action: "assignment.cancel", entityType: "Assignment", entityId: a.id, metadata: { from: a.status, shiftId: shift.id, viaShiftCancel: true } });
+    }
+  }
+  if (entries.length > 0) await recordSchedulingAudits(locks, actor, entries);
+  return updated;
 }
 
 export async function acknowledgeLongDuration(actor: ShiftActor, shiftId: string, input: LongDurationAckInput) {

@@ -314,7 +314,8 @@ const STAGE = "STAGE_SETUP";
     ["quantity 0", { requirements: [req(STAGE, 0)] }, "VALIDATION_FAILED"],
     ["extra requirement key", { requirements: [{ ...req(STAGE, 1), id: "x" }] }, "VALIDATION_FAILED"],
     ["status field", { status: "CANCELLED" }, "VALIDATION_FAILED"],
-    ["eventId field", { eventId: "e1" }, "VALIDATION_FAILED"],
+    ["eventId that is not an id", { eventId: "not an id" }, "VALIDATION_FAILED"],
+    ["eventId of the wrong type", { eventId: 7 }, "VALIDATION_FAILED"],
   ]) {
     await refused(`create refuses ${label}`, async () => create(over), code);
   }
@@ -322,6 +323,8 @@ const STAGE = "STAGE_SETUP";
   for (const [label, body] of [
     ["startsAt", { startsAt: "2030-01-02T09:00:00Z" }],
     ["status", { status: "PLANNED" }],
+    // The link to an event changes only through the event endpoints (rule R4).
+    ["eventId", { eventId: "e1" }],
     ["version", { version: 3 }],
   ]) {
     await refused(`edit refuses ${label}`, async () => validation.parseShiftUpdate({ ...version(), ...body }), "VALIDATION_FAILED");

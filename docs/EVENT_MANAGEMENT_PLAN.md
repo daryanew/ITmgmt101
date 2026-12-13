@@ -1,8 +1,8 @@
 # Event Management - implementation plan
 
-**Status (2026-12-13):** scope authorized. Migration 007 is prepared and rehearsed on the local disposable
-database only. **It is not applied to the personal database**: that needs approval of the exact SQL. No
-application code for events exists yet.
+**Status (2026-12-13):** migration 007 is approved and applied to the personal development database (runbook
+§14.1). Rules R1-R8 are approved. The backend is implemented and tested on the local disposable database; the
+screens are next.
 
 ## 1. What is built on what
 
@@ -23,9 +23,9 @@ they are and are read through the event's shifts. Nothing is copied from the eve
 - History uses the existing `AuditEvent` table; there is no history table.
 - No equipment, inventory or allocation object.
 
-## 3. Business rules to be approved
+## 3. Approved business rules
 
-| # | Topic | Proposed rule |
+| # | Topic | Rule |
 |---|---|---|
 | R1 | Lifecycle | Manual only: DRAFT -> CONFIRMED -> IN_PROGRESS -> COMPLETED. CONFIRMED -> DRAFT allowed. CANCELLED from DRAFT, CONFIRMED or IN_PROGRESS. COMPLETED and CANCELLED are final. Dates never change a status by themselves. |
 | R2 | Completing | Refused while a shift of the event has not ended or a work report is awaiting review. Missing attendance is shown as a warning and does not block. |
@@ -36,8 +36,18 @@ they are and are read through the event's shifts. Nothing is copied from the eve
 | R7 | Responsible manager | Must be an active manager when chosen. Deactivating them later is not blocked; the event shows that the manager is inactive. |
 | R8 | Fields | Required: name, type, venue, start, end, responsible manager. The generated ID is the same kind of ID the other records use (no separate event number). Past dates are allowed, so past events can be recorded. |
 
-Changing event dates never moves a shift or an assignment. The form and detail page warn about shifts that now
-lie far from the event; setup, dismantling and transport shifts outside it are normal.
+Changing event dates never moves a shift or an assignment. The detail page marks each shift as before, during or
+after the event. There is no "too far" warning, because no distance rule was approved and setup, dismantling and
+transport shifts outside the event are normal.
+
+Clarifications given with the approval:
+
+- A shift with a work report or attendance record cannot be unlinked, so it can never move to another event.
+- Completing an event does not stop later reports, reviews or corrections of attendance.
+- Cancelling keeps started and finished work, reports, attendance and the retained future shifts operational.
+- Employees can tell a cancelled event from an assignment they are still expected to do (`stillExpected`).
+- Cancellation and completion are one transaction each, serialized against shift, assignment and report writes.
+- Event hours reuse the workload and attendance calculations per person, so transport and overlaps count once.
 
 ## 4. Backend
 
@@ -50,6 +60,18 @@ lie far from the event; setup, dismantling and transport shifts outside it are n
 - Versioned updates (`expectedVersion`), structured audit actions `event.create`, `event.update`,
   `event.status_change`, `event.cancel`, `event.shift_link`, `event.shift_unlink`.
 - Cancellation reuses the shift cancellation logic instead of a second copy.
+
+Implementation choices:
+
+- A shift counts as started when its start has passed, or someone has begun, finished or has attendance on it, or
+  an accepted person's own time (offset or travel) has begun.
+- The cancel request lists the shifts the manager was shown as going to be cancelled; a different set is refused
+  (`FACTS_CHANGED`).
+- The cancellation reason is stored on the event only. Cancelled shifts and assignments carry the neutral notice
+  "The event was cancelled."
+- A cancelled shift stays with its event. Completed and cancelled events cannot be edited.
+- An event has at most 100 shifts.
+- Actual hours are marked approximate when records overlap, because breaks have no times.
 
 ## 5. Screens
 

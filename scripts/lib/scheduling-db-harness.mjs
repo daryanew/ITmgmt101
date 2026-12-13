@@ -18,7 +18,7 @@ import { resolveSuiteTarget } from "./db-suite-target.mjs";
 import { isDeadlock } from "../verify-scheduling-locks-db.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const TABLES = ["User", "AuditEvent", "AuthSession", "Assignment", "Shift", "ShiftRequirement", "EmployeeProfile", "EmployeeUnavailability", "SchedulingOverride", "WorkReport", "AttendanceRecord", "AttendanceRevision"];
+const TABLES = ["User", "AuditEvent", "AuthSession", "Assignment", "Shift", "ShiftRequirement", "EmployeeProfile", "EmployeeUnavailability", "SchedulingOverride", "WorkReport", "AttendanceRecord", "AttendanceRevision", "Event"];
 const HOUR = 3_600_000;
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -368,6 +368,8 @@ async function run({ tag, title, url, baseUrl, rounds }, body) {
       await admin.assignment.deleteMany({ where: rows });
       await admin.shiftRequirement.deleteMany({ where: { shiftId: { in: shiftIds } } });
       await admin.shift.deleteMany({ where: { id: { in: shiftIds } } });
+      // After the shifts, which restrict the events they belong to.
+      await admin.event.deleteMany({ where: { createdById: mine } });
       await admin.employeeUnavailability.deleteMany({ where: { userId: mine } });
       await admin.employeeProfile.deleteMany({ where: { userId: mine } });
       await admin.authSession.deleteMany({ where: { userId: mine } });

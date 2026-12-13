@@ -43,11 +43,12 @@ export type ShiftSource = {
   longDurationAckAt?: Date | null;
   longDurationAckStartsAt?: Date | null;
   longDurationAckEndsAt?: Date | null;
+  event?: { id: string; name: string; status: string } | null;
 };
 
 export const MANAGER_SHIFT_KEYS = [
   "id", "title", "locationLabel", "kind", "status", "startsAt", "endsAt", "complexity",
-  "headcount", "notes", "version", "cancelledAt", "cancelReason", "requirements", "longDuration",
+  "headcount", "notes", "version", "cancelledAt", "cancelReason", "requirements", "longDuration", "event",
 ] as const;
 export const EMPLOYEE_SHIFT_KEYS = ["id", "title", "locationLabel", "kind", "status", "startsAt", "endsAt", "complexity"] as const;
 
@@ -68,6 +69,8 @@ export function toManagerShiftDto(shift: ShiftSource) {
     cancelReason: shift.cancelReason,
     requirements: (shift.requirements ?? []).map((r) => ({ specialization: r.specialization, quantity: r.quantity })),
     longDuration: toLongDurationDto(shift),
+    /** Manager only; the employee shift projection has no event. */
+    event: shift.event ? { id: shift.event.id, name: shift.event.name, status: shift.event.status } : null,
   };
 }
 

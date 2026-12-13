@@ -6,7 +6,7 @@
 // runtime, so a wrong order fails immediately in development and tests instead
 // of deadlocking under load:
 //
-//   Shift (rank 1) -> User (rank 2) -> Assignment (rank 3) -> EmployeeUnavailability (rank 4)
+//   Event (rank 0) -> Shift (1) -> User (2) -> Assignment (3) -> EmployeeUnavailability (4)
 //
 // Rules enforced here:
 //  - Ranks only increase: a table cannot be locked after a higher-ranked table.
@@ -30,11 +30,12 @@
 
 import { Prisma } from "@prisma/client";
 
-export const LOCK_RANK = { Shift: 1, User: 2, Assignment: 3, EmployeeUnavailability: 4 } as const;
+export const LOCK_RANK = { Event: 0, Shift: 1, User: 2, Assignment: 3, EmployeeUnavailability: 4 } as const;
 export type LockTable = keyof typeof LOCK_RANK;
 
 /** Row-lock modes the helper may take, per table. FOR KEY SHARE is never taken explicitly. */
 export const LOCK_MODES = {
+  Event: ["FOR SHARE", "FOR NO KEY UPDATE"],
   Shift: ["FOR SHARE", "FOR NO KEY UPDATE"],
   User: ["FOR SHARE", "FOR NO KEY UPDATE", "FOR UPDATE"],
   Assignment: ["FOR SHARE", "FOR UPDATE"],
@@ -47,17 +48,19 @@ export const LOCK = { share: "FOR SHARE", noKeyUpdate: "FOR NO KEY UPDATE", upda
 
 /** Columns returned for each locked row (facts needed for revalidation; no sensitive text). */
 const LOCK_COLUMNS: Record<LockTable, string> = {
+  Event: `id, status::text AS status, version`,
   Shift: `id, status::text AS status, kind::text AS kind, "startsAt", "endsAt", version`,
   User: `id, role::text AS role, "isActive"`,
   Assignment: `id, "assigneeId", "shiftId", status::text AS status, "responseStatus"::text AS "responseStatus", version`,
   EmployeeUnavailability: `id, "userId", "startsAt", "endsAt"`,
 };
 
+export type LockedEvent = { id: string; status: string; version: number };
 export type LockedShift = { id: string; status: string; kind: string; startsAt: Date; endsAt: Date; version: number };
 export type LockedUser = { id: string; role: string; isActive: boolean };
 export type LockedAssignment = { id: string; assigneeId: string; shiftId: string | null; status: string; responseStatus: string; version: number };
 export type LockedUnavailability = { id: string; userId: string; startsAt: Date; endsAt: Date };
-type RowOf = { Shift: LockedShift; User: LockedUser; Assignment: LockedAssignment; EmployeeUnavailability: LockedUnavailability };
+type RowOf = { Event: LockedEvent; Shift: LockedShift; User: LockedUser; Assignment: LockedAssignment; EmployeeUnavailability: LockedUnavailability };
 
 /** Same id shape as the existing services (src/lib/assignments/validation.ts). */
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -97,6 +100,7 @@ export function normalizeLockIds(ids: Iterable<string | null | undefined>): stri
 }
 
 export type LockSession = {
+  events(ids: Iterable<string | null | undefined>, mode: LockMode<"Event">): Promise<LockResult<LockedEvent>>;
   shifts(ids: Iterable<string | null | undefined>, mode: LockMode<"Shift">): Promise<LockResult<LockedShift>>;
   users(ids: Iterable<string | null | undefined>, mode: LockMode<"User">): Promise<LockResult<LockedUser>>;
   assignments(ids: Iterable<string | null | undefined>, mode: LockMode<"Assignment">): Promise<LockResult<LockedAssignment>>;
@@ -123,6 +127,7 @@ export function createLockSession(tx: LockClient): LockSession {
   let highestRank = 0;
   const lockedTables = new Set<LockTable>();
   const held: Record<LockTable, Set<string>> = {
+    Event: new Set(),
     Shift: new Set(),
     User: new Set(),
     Assignment: new Set(),
@@ -139,7 +144,7 @@ export function createLockSession(tx: LockClient): LockSession {
     }
     const rank = LOCK_RANK[table];
     if (rank < highestRank) {
-      throw new LockOrderError("ORDER_VIOLATION", `${table} cannot be locked after a higher-ranked table (order: Shift, User, Assignment, EmployeeUnavailability).`);
+      throw new LockOrderError("ORDER_VIOLATION", `${table} cannot be locked after a higher-ranked table (order: Event, Shift, User, Assignment, EmployeeUnavailability).`);
     }
     const ids = normalizeLockIds(rawIds);
     if (ids.length === 0) return { rows: [], missing: [], byId: new Map() };
@@ -155,6 +160,7 @@ export function createLockSession(tx: LockClient): LockSession {
   }
 
   return {
+    events: (ids, mode) => lock("Event", ids, mode),
     shifts: (ids, mode) => lock("Shift", ids, mode),
     users: (ids, mode) => lock("User", ids, mode),
     assignments: (ids, mode) => lock("Assignment", ids, mode),

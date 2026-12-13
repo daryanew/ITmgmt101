@@ -106,6 +106,7 @@ export const SHIFT_SELECT = {
   longDurationAckStartsAt: true,
   longDurationAckEndsAt: true,
   requirements: { select: { specialization: true, quantity: true }, orderBy: { specialization: "asc" } },
+  event: { select: { id: true, name: true, status: true } },
 } satisfies Prisma.ShiftSelect;
 
 /** Where-clause of the shift's active assignments (./staffing.ts definition). */

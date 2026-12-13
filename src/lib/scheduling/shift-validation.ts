@@ -19,9 +19,9 @@ export const SHIFT_PAGE_SIZE = 50;
 const MAX_VERSION = 2_147_483_647;
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
-const SINGLE_LINE_CONTROL = /[\u0000-\u001F\u007F]/;
+export const SINGLE_LINE_CONTROL = /[\u0000-\u001F\u007F]/;
 /** Multi-line text keeps tab, line feed and carriage return. */
-const MULTI_LINE_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+export const MULTI_LINE_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 
 export type ShiftCreateInput = {
   title: string;
@@ -33,6 +33,8 @@ export type ShiftCreateInput = {
   headcount: number | null;
   notes: string | null;
   requirements: Requirement[];
+  /** Present only when the shift is created inside an event. */
+  eventId?: string;
 };
 export type ShiftUpdateInput = {
   expectedVersion: number;
@@ -48,11 +50,11 @@ export type ShiftCancelInput = { expectedVersion: number; cancelReason: string }
 export type LongDurationAckInput = { expectedVersion: number; reason: string };
 export type ShiftListFilters = { from: Date | null; to: Date | null; status: ShiftStatus | null; kind: ShiftKind | null; cursor: string | null };
 
-function invalid(field: string, message: string): never {
+export function invalid(field: string, message: string): never {
   throw new SchedulingError("VALIDATION_FAILED", message, { fields: [field] });
 }
 
-function asObject(body: unknown, allowed: readonly string[]): Record<string, unknown> {
+export function asObject(body: unknown, allowed: readonly string[]): Record<string, unknown> {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     throw new SchedulingError("VALIDATION_FAILED", "Request body must be a JSON object.");
   }
@@ -65,7 +67,7 @@ function asObject(body: unknown, allowed: readonly string[]): Record<string, unk
   return body as Record<string, unknown>;
 }
 
-function length(value: string): number {
+export function length(value: string): number {
   return [...value].length;
 }
 
@@ -78,7 +80,7 @@ function parseTitle(value: unknown): string {
   return title;
 }
 
-function parseOptionalText(value: unknown, field: string, max: number, controls: RegExp): string | null {
+export function parseOptionalText(value: unknown, field: string, max: number, controls: RegExp): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== "string") invalid(field, `${field} must be text.`);
   const text = value.trim();
@@ -89,7 +91,7 @@ function parseOptionalText(value: unknown, field: string, max: number, controls:
 const parseLocation = (value: unknown) => parseOptionalText(value, "locationLabel", MAX_LOCATION_LENGTH, SINGLE_LINE_CONTROL);
 const parseNotes = (value: unknown) => parseOptionalText(value, "notes", MAX_NOTES_LENGTH, MULTI_LINE_CONTROL);
 
-function parseReason(value: unknown, field: string): string {
+export function parseReason(value: unknown, field: string): string {
   if (value === undefined || value === null || (typeof value === "string" && !value.trim())) {
     throw new SchedulingError("REASON_REQUIRED", "A reason is required.", { fields: [field] });
   }
@@ -137,21 +139,23 @@ function parseRequirements(value: unknown): Requirement[] {
   return out.sort((a, b) => (a.specialization < b.specialization ? -1 : 1));
 }
 
-function parseVersion(value: unknown): number {
+export function parseVersion(value: unknown): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_VERSION) {
     invalid("expectedVersion", "expectedVersion is required: send the version you last saw.");
   }
   return value;
 }
 
-function parseShiftInstant(value: unknown, field: string): number {
+export function parseShiftInstant(value: unknown, field: string): number {
   const parsed = parseInstant(value);
   if (!parsed.ok) throw new SchedulingError("INVALID_SCHEDULE", `${field} must be an ISO-8601 time with Z or an offset, between 2000 and 2099.`, { fields: [field] });
   return parsed.value;
 }
 
 export function parseShiftCreate(body: unknown): ShiftCreateInput {
-  const input = asObject(body, ["title", "locationLabel", "kind", "complexity", "startsAt", "endsAt", "headcount", "notes", "requirements"]);
+  const input = asObject(body, ["title", "locationLabel", "kind", "complexity", "startsAt", "endsAt", "headcount", "notes", "requirements", "eventId"]);
+  const eventId = input.eventId;
+  if (eventId !== undefined && eventId !== null && (typeof eventId !== "string" || !ID_PATTERN.test(eventId))) invalid("eventId", "Choose a valid event.");
   const startsAt = parseShiftInstant(input.startsAt, "startsAt");
   const endsAt = parseShiftInstant(input.endsAt, "endsAt");
   if (endsAt <= startsAt) throw new SchedulingError("INVALID_SCHEDULE", "The shift must end after it starts.", { fields: ["endsAt"] });
@@ -165,6 +169,7 @@ export function parseShiftCreate(body: unknown): ShiftCreateInput {
     headcount: input.headcount === undefined ? null : parseHeadcount(input.headcount),
     notes: parseNotes(input.notes),
     requirements: input.requirements === undefined ? [] : parseRequirements(input.requirements),
+    ...(typeof eventId === "string" ? { eventId } : {}),
   };
 }
 

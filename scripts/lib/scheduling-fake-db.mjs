@@ -22,6 +22,9 @@ function matches(row, where) {
       if (op === "lt") return value !== null && value < expected;
       if (op === "gt") return value !== null && value > expected;
       if (op === "startsWith") return String(value).startsWith(expected);
+      // Relation filters, on a row that carries its relations (count only).
+      if (op === "isNot" && expected === null) return value !== null && value !== undefined;
+      if (op === "some" && Object.keys(expected).length === 0) return Array.isArray(value) && value.length > 0;
       throw new Error(`fake db: unsupported operator ${op}`);
     });
   });
@@ -39,8 +42,8 @@ const ordering = (orderBy) => {
   };
 };
 
-export const TABLES = ["user", "shift", "shiftRequirement", "assignment", "employeeUnavailability", "employeeProfile", "schedulingOverride", "auditEvent", "authSession", "workReport", "attendanceRecord", "attendanceRevision"];
-const SQL_NAMES = { User: "user", Shift: "shift", Assignment: "assignment", EmployeeUnavailability: "employeeUnavailability" };
+export const TABLES = ["user", "shift", "shiftRequirement", "assignment", "employeeUnavailability", "employeeProfile", "schedulingOverride", "auditEvent", "authSession", "workReport", "attendanceRecord", "attendanceRevision", "event"];
+const SQL_NAMES = { Event: "event", User: "user", Shift: "shift", Assignment: "assignment", EmployeeUnavailability: "employeeUnavailability" };
 
 export function createFakeDb({ defaults = {}, relations = {}, unique = {} } = {}) {
   const data = Object.fromEntries(TABLES.map((t) => [t, []]));
@@ -77,7 +80,7 @@ export function createFakeDb({ defaults = {}, relations = {}, unique = {} } = {}
         return found.slice(0, take ?? found.length).map((r) => out(table, r));
       },
       findFirst: async ({ where, orderBy } = {}) => out(table, rows().filter((r) => matches(r, where)).sort(ordering(orderBy))[0]),
-      count: async ({ where } = {}) => rows().filter((r) => matches(r, where)).length,
+      count: async ({ where } = {}) => rows().filter((r) => matches(out(table, r), where)).length,
       create: async ({ data: input }) => (write("create"), out(table, insert(input))),
       createMany: async ({ data: input }) => (write("createMany"), input.forEach(insert), { count: input.length }),
       createManyAndReturn: async ({ data: input }) => (write("createManyAndReturn"), input.map((i) => out(table, insert(i)))),

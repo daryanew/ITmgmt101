@@ -703,7 +703,8 @@ withdrawal, lateWithdrawal, lateAcceptance}`), `assignment.status_change`, `assi
 
 **Global order:** `Shift` (ascending id) → `User` (ascending id, one statement, one mode per row, no
 upgrades) → `Assignment` (ascending id) → `EmployeeUnavailability` (ascending id). `SchedulingOverride` and
-`AuditEvent` are insert-only. When the Event model exists, `Event` precedes `Shift`.
+`AuditEvent` are insert-only. `Event` precedes `Shift`: every write that sets `Shift.eventId` or changes an
+event locks the event row first; completion and cancellation then lock all of its shifts.
 
 **Lock modes.** `FOR NO KEY UPDATE` on an employee's `User` row is the *employee scheduling lock*: it conflicts
 with `FOR SHARE`, `FOR NO KEY UPDATE` and `FOR UPDATE` (so competing scheduling writes for the same employee and
@@ -812,18 +813,15 @@ the business rules of the two operations:
 
 ## 17. Event Management integration contract
 
-| Item | Owner | Contract |
-|---|---|---|
-| Event ID | Event module | stable string id |
-| Title, location | Event module | read via `getEventSummary(id)` |
-| Start / end | Event module | `timestamptz`; shifts may lie outside the event window (setup, transport) |
-| Status | Event module | e.g. PLANNED / CONFIRMED / CANCELLED / COMPLETED |
-| Event cancellation | Event module triggers | calls `cancelShiftsForEvent(tx, eventId, actor, reason)` inside its own transaction (lock order Event → Shift → …) |
-| Event schedule change | Event module triggers | calls `previewEventReschedule(eventId, newWindow)`; shifts are **never moved automatically** — a manager reviews and applies shift changes (§8) |
-| Shift ↔ Event link | Member 2 | `Shift.eventId` + FK (`onDelete: Restrict`) added only when the Event model exists; service validates existence and status |
-| Synchronization | both | Event module owns event fields; Member 2 owns shifts, staffing, responses and workload. No copying of event fields into shifts beyond the FK. |
+Member 2 owns Event Management since 2026-12-13, so the earlier contract with a separate module owner is replaced
+by [EVENT_MANAGEMENT_PLAN.md](EVENT_MANAGEMENT_PLAN.md). In short:
 
-Until then the API accepts no event identifiers.
+- `Shift.eventId` (nullable, `ON DELETE RESTRICT`); standalone shifts remain supported.
+- An event owns only its own facts. Nothing is copied into shifts, and event date changes never move them.
+- Cancellation runs in one transaction with the lock order Event → Shift → User → Assignment and reuses
+  `writeShiftCancellation`.
+- Routes: `/api/events` and below (ROLES_AND_PERMISSIONS.md). Manager shift reads carry `event`
+  `{id, name, status}`; employees get the restricted event view only inside their own assignment reads.
 
 ## 18. Roadmap
 
@@ -849,7 +847,7 @@ owner assumed in §17 and row 11. One Pull Request at the end, from the same bra
 |---|---|---|
 | 1 | Employee Assignment & Workload | done |
 | 2 | Attendance & Performance ([plan](ATTENDANCE_PERFORMANCE_PLAN.md)) | done (§20.10) |
-| 3 | Event Management | authorized 2026-12-13; migration 007 rehearsed locally, awaiting SQL approval ([plan](EVENT_MANAGEMENT_PLAN.md)) |
+| 3 | Event Management | migration 007 applied, backend done, screens in progress ([plan](EVENT_MANAGEMENT_PLAN.md)) |
 | 4 | Management Dashboard | after Event Management |
 
 Telegram integration and final team integration are excluded. The full remote 20-round regression follows

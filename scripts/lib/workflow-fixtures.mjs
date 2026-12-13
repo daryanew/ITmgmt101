@@ -26,6 +26,12 @@ export function createWorkflowDb() {
       workReport: { status: "SUBMITTED", submittedAt: new Date(), reviewedById: null, reviewedAt: null, returnReasonCode: null, returnComment: null },
       attendanceRecord: { version: 0 },
       attendanceRevision: { correctionReason: null, correctionComment: null },
+      // The database defaults a new shift relies on.
+      shift: { status: "PLANNED", version: 0, cancelledAt: null, cancelReason: null, longDurationAckAt: null, locationLabel: null, notes: null },
+      event: {
+        type: "CONCERT", status: "DRAFT", version: 0, clientName: null, clientContact: null, address: null, description: null,
+        technicalRequirements: null, internalNotes: null, cancelledAt: null, cancelledById: null, cancelReason: null,
+      },
     },
     relations: {
       assignment: (row, data) => {
@@ -46,6 +52,8 @@ export function createWorkflowDb() {
   db.add("user", { id: M2.id, role: "MANAGER", isActive: true, displayName: "Manager 2" });
   for (const id of WORKERS) db.add("user", { id, role: "WORKER", isActive: true, displayName: `Name ${id}` });
 
+  db.addEvent = (id, over = {}) =>
+    db.add("event", { id, name: `Event ${id}`, venue: "Hall", plannedStartAt: at(1, 9), plannedEndAt: at(1, 18), managerId: M.id, createdById: M.id, ...over });
   db.addShift = (id, over = {}) => {
     const { requirements = [], ...rest } = over;
     const shift = db.add("shift", {

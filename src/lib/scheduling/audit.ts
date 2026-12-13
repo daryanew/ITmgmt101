@@ -20,6 +20,7 @@
 
 import { recordAudit, recordAuditMany, type AuthenticatedUser } from "@/lib/auth/authorize";
 import { SPECIALIZATION_CODES } from "../employees/specializations";
+import { EVENT_FIELDS, EVENT_STATUSES, EVENT_TYPES } from "../events/types";
 import { type ErrorDetails, isStructuredDetails } from "./errors";
 import type { LockSession } from "./locks";
 import {
@@ -68,11 +69,12 @@ const unavailability = oneOf(...UNAVAILABILITY_REASONS);
 const outcome = oneOf(...ATTENDANCE_OUTCOMES);
 const attendanceSource = oneOf(...ATTENDANCE_SOURCES);
 const shiftField = oneOf("title", "locationLabel", "kind", "complexity", "headcount", "notes", "requirements", "startsAt", "endsAt");
+const eventStatus = oneOf(...EVENT_STATUSES);
 const effect = oneOf("APPLY", "KEEP_PENDING", "RECONFIRM", "ONGOING_END_ADJUST");
 
 /** Approved scheduling audit actions, their metadata keys and the values each key may hold (§14). */
 const AUDIT_SCHEMA = {
-  "shift.create": { status: oneOf(...SHIFT_STATUSES), kind: oneOf(...SHIFT_KINDS), startsAt: instant, endsAt: instant, headcount: orNull(count), requirementCodes: listOf(duty) },
+  "shift.create": { status: oneOf(...SHIFT_STATUSES), kind: oneOf(...SHIFT_KINDS), startsAt: instant, endsAt: instant, headcount: orNull(count), requirementCodes: listOf(duty), eventId: id },
   "shift.update": { fields: listOf(shiftField), version: count, requirementCodes: listOf(duty), quantitiesBefore: listOf(count), quantitiesAfter: listOf(count), headcountBefore: orNull(count), headcountAfter: orNull(count), startsAtBefore: instant, endsAtBefore: instant, startsAtAfter: instant, endsAtAfter: instant },
   "shift.cancel": { cancelledAssignmentIds: listOf(id), version: count },
   "shift.long_duration_ack": { startsAt: instant, endsAt: instant },
@@ -95,6 +97,14 @@ const AUDIT_SCHEMA = {
   "work_report.review": { assignmentId: id, decision: oneOf("APPROVE", "CORRECT", "RETURN"), returnReasonCode: orNull(oneOf(...WORK_REPORT_RETURN_REASONS)) },
   "attendance.record": { assignmentId: id, outcome, source: attendanceSource, minutes: count, from: progress, to: progress, reportId: orNull(id) },
   "attendance.confirm": { assignmentId: id, outcome, source: attendanceSource, minutes: count, from: progress, to: progress, reportId: orNull(id) },
+  // Event Management: codes, ids, counts and times only. Names, notes and the
+  // cancellation reason stay in their own columns.
+  "event.create": { status: eventStatus, eventType: oneOf(...EVENT_TYPES), startsAt: instant, endsAt: instant, managerId: id },
+  "event.update": { fields: listOf(oneOf(...EVENT_FIELDS)), version: count, startsAtBefore: instant, endsAtBefore: instant, startsAtAfter: instant, endsAtAfter: instant, previousManagerId: id, newManagerId: id },
+  "event.status_change": { from: eventStatus, to: eventStatus, version: count },
+  "event.cancel": { from: eventStatus, cancelledShiftIds: listOf(id), retainedShiftIds: listOf(id), cancelledAssignmentCount: count, version: count },
+  "event.shift_link": { shiftId: id },
+  "event.shift_unlink": { shiftId: id },
   "attendance.correct": { assignmentId: id, outcome, previousOutcome: outcome, minutes: count, previousMinutes: count, from: progress, to: progress, correctionReason: oneOf(...CORRECTION_REASONS), teamLeadReleased: flag, overHeadcount: flag },
 } satisfies Record<string, Record<string, Value>>;
 
@@ -104,7 +114,7 @@ export const SCHEDULING_AUDIT_ACTIONS = Object.fromEntries(
 ) as unknown as { readonly [A in keyof typeof AUDIT_SCHEMA]: readonly string[] };
 export type SchedulingAuditAction = keyof typeof SCHEDULING_AUDIT_ACTIONS;
 
-export const SCHEDULING_AUDIT_ENTITY_TYPES = ["Shift", "Assignment", "SchedulingOverride", "EmployeeUnavailability", "WorkReport", "AttendanceRecord"] as const;
+export const SCHEDULING_AUDIT_ENTITY_TYPES = ["Event", "Shift", "Assignment", "SchedulingOverride", "EmployeeUnavailability", "WorkReport", "AttendanceRecord"] as const;
 export type SchedulingAuditEntityType = (typeof SCHEDULING_AUDIT_ENTITY_TYPES)[number];
 
 export type SchedulingAuditEntry = {

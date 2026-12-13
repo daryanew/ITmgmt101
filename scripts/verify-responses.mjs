@@ -174,12 +174,14 @@ check("audit: a single word is accepted by record-id keys only", tokens.length >
 check("audit: a code of another field is refused", (await code(entry("assignment.status_change", { from: "ACCEPTED" }))) === "INVALID_METADATA_VALUE" && (await code(entry("assignment.respond", { source: "SYSTEM" }))) === "INVALID_METADATA_VALUE");
 
 // Visibility: only the UI read views read audit records back (design §23.33): the
-// manager-only history, and the previous times shown for a reconfirmation.
+// manager-only histories, and the previous times shown for a reconfirmation.
 const { readdirSync, readFileSync } = await import("node:fs");
 const readers = readdirSync("src", { recursive: true })
   .filter((file) => /\.(ts|tsx|mjs)$/.test(file))
   .filter((file) => /auditEvent\s*\.\s*(find|count|aggregate|groupBy)|FROM\s+"AuditEvent"|auditEvents\s*:/i.test(readFileSync(`src/${file}`, "utf8")));
-check("audit: only the read views read audit records", readers.map((f) => f.replaceAll("\\", "/")).join() === "lib/scheduling/view-service.ts", readers.join(", "));
+check("audit: only the read views read audit records", readers.map((f) => f.replaceAll("\\", "/")).sort().join() === "lib/events/event-views.ts,lib/scheduling/view-service.ts", readers.join(", "));
+const eventViewSource = readFileSync("src/lib/events/event-views.ts", "utf8");
+check("audit: the event history needs audit.view", /function getEventHistory\b[\s\S]{0,200}assertEventPermission\(actor, "audit\.view"\)/.test(eventViewSource));
 const viewSource = readFileSync("src/lib/scheduling/view-service.ts", "utf8");
 check("audit: the history view needs audit.view", /function getAssignmentHistory\b[\s\S]{0,200}assertPermission\(actor, "audit\.view"\)/.test(viewSource));
 check("audit: free-text reason allowed for N9 and N11", !(await code(entry("assignment.manager_complete", { reason: "free text here" }))) && !(await code(entry("assignment.progress_correction", { reason: "free text here" }))));

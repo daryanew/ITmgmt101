@@ -7,6 +7,7 @@
 // records are read only for the previous times of a reconfirmation there.
 
 import { prisma } from "@/lib/prisma";
+import { OWN_EVENT_SELECT, toOwnEventDto, type OwnEventView } from "../events/own-view";
 import { hasPermission, type Permission } from "../auth/permissions";
 import { DAY_MS } from "../time/business-time";
 import { assignmentActions, type AssignmentActions } from "./actions";
@@ -390,7 +391,10 @@ export async function listShiftStaffing(
 // ---------------------------------------------------------------------------
 // Own views
 
-export type OwnDetails = { actions: AssignmentActions; travelCover: TravelCoverView; reconfirmation: Reconfirmation | null };
+export type OwnDetails = { actions: AssignmentActions; travelCover: TravelCoverView; reconfirmation: Reconfirmation | null; event: OwnEventView | null };
+
+const ownEvent = (event: Parameters<typeof toOwnEventDto>[0] | null | undefined, row: Row, shiftStatus: string | undefined) =>
+  event ? toOwnEventDto(event, row, shiftStatus ?? "CANCELLED") : null;
 
 /** What the schedule screen needs beside the own-assignment objects, keyed by assignment id. */
 export async function ownScheduleDetails(actor: AssignmentActor, assignmentIds: readonly string[]): Promise<Record<string, OwnDetails>> {
@@ -400,8 +404,12 @@ export async function ownScheduleDetails(actor: AssignmentActor, assignmentIds: 
     where: { id: { in: [...assignmentIds] }, assigneeId: actor.id, shiftId: { not: null } },
     select: MANAGER_SELECT,
   })) as unknown as Row[];
-  const shifts = await prisma.shift.findMany({ where: { id: { in: unique(rows.map((r) => r.shiftId)) } }, select: { id: true, status: true } });
+  const shifts = await prisma.shift.findMany({
+    where: { id: { in: unique(rows.map((r) => r.shiftId)) } },
+    select: { id: true, status: true, event: { select: OWN_EVENT_SELECT } },
+  });
   const status = new Map(shifts.map((s) => [s.id, s.status]));
+  const events = new Map(shifts.map((s) => [s.id, s.event]));
   const cover = await loadTravelCover(rows);
   const reconfirmations = await loadReconfirmations(rows);
   const now = Date.now();
@@ -413,6 +421,7 @@ export async function ownScheduleDetails(actor: AssignmentActor, assignmentIds: 
         actions: actionsFor(row, status.get(row.shiftId as string) ?? "CANCELLED", true, false, "ASSIGNEE", now),
         travelCover: cover.get(row.id) as TravelCoverView,
         reconfirmation: reconfirmations.get(row.id) ?? null,
+        event: ownEvent(events.get(row.shiftId as string), row, status.get(row.shiftId as string)),
       },
     ]),
   );
