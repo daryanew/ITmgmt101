@@ -8,11 +8,13 @@ import type { OwnPerformance, TeamPerformance } from "@/lib/client/types";
 
 type Indicators = OwnPerformance["indicators"];
 
-export function AttendanceCharts({ figures }: { figures: Indicators[] }) {
+/** `show` limits the charts to the attendance outcomes, or to the other two. */
+export function AttendanceCharts({ figures, show }: { figures: Indicators[]; show?: "outcomes" | "records" }) {
   const sum = (of: (f: Indicators) => number) => figures.reduce((total, f) => total + of(f), 0);
   const part = (key: string, name: string, value: number, color: string) => ({ key, name, value, text: String(value), color });
   return (
     <div className="breakdown-grid">
+      {show !== "records" && (
       <Breakdown
         empty="No attendance recorded in this period."
         segments={[
@@ -23,6 +25,9 @@ export function AttendanceCharts({ figures }: { figures: Indicators[] }) {
         ]}
         title="Attendance outcomes"
       />
+      )}
+      {show !== "outcomes" && (
+      <>
       <Breakdown
         empty="No accepted work has ended in this period."
         segments={[
@@ -40,6 +45,8 @@ export function AttendanceCharts({ figures }: { figures: Indicators[] }) {
         ]}
         title="Work completion"
       />
+      </>
+      )}
     </div>
   );
 }

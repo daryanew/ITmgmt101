@@ -73,7 +73,6 @@ export function MyAssignments() {
     <section className="assignment-section" aria-labelledby="my-assignments-heading">
       <div className="section-heading">
         <div>
-          <p className="eyebrow">YOUR WORK</p>
           <h2 id="my-assignments-heading">My assignments</h2>
         </div>
       </div>

@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { periodText } from "@/components/scheduling/period";
-import { EmptyState, Facts, Field, Flag, PageTitle, Panel, Query } from "@/components/ui";
+import { EmptyState, Facts, Field, Flag, More, PageTitle, Panel, Query } from "@/components/ui";
 import { ChartArea, Legend, StackedBar } from "@/components/ui/charts";
 import { Icon, type IconName } from "@/components/ui/icons";
 import { useData } from "@/components/ui/data";
@@ -80,7 +80,7 @@ function Filters({ choices }: { choices: View["eventChoices"] }) {
       <div className="row">
         <Field label="Event">
           <select aria-label="Event" onChange={(e) => go({ eventId: e.target.value || null })} value={eventId}>
-            <option value="">All events and standalone shifts</option>
+            <option value="">All events</option>
             {eventId && !choices.some((c) => c.id === eventId) && <option value={eventId}>Selected event (outside this period)</option>}
             {choices.map((c) => (
               <option key={c.id} value={c.id}>
@@ -193,45 +193,21 @@ function Figures({ data, query }: { data: View; query: string }) {
   const params = new URLSearchParams(query);
 
   const actions: Array<[DashboardList, string, number, string]> = [
-    ["shortages", "Staffing shortages", c.shortages, "Add people to required duties"],
-    ["missingLeads", "Missing Team Leads", c.missingLeads, "Name a lead or wait for the answer"],
-    ["conflicts", "Unresolved conflicts", c.conflicts, "Move the work or record an override"],
-    ["pending", "Pending employee responses", c.pending, "Follow up with the employee"],
-    ["reports", "Reports awaiting review", c.reports, "Approve, correct or return"],
-    ["attendance", "Missing attendance", c.attendance, "Record what happened"],
-    ["inactiveManagers", "Events with an inactive manager", c.inactiveManagers, "Choose a new responsible manager"],
+    ["shortages", "Staffing shortages", c.shortages, "Add people"],
+    ["missingLeads", "Missing Team Leads", c.missingLeads, `${s.leadNotNamed} not named, ${s.leadNotConfirmed} not confirmed`],
+    ["conflicts", "Conflicts", c.conflicts, "Move work or override"],
+    ["pending", "Awaiting answers", c.pending, "Follow up"],
+    ["reports", "Reports to review", c.reports, "Approve or return"],
+    ["attendance", "Missing attendance", c.attendance, "Record it"],
+    ["inactiveManagers", "Inactive event managers", c.inactiveManagers, "Choose a new manager"],
   ];
+  const open = actions.filter(([, , count]) => count > 0);
 
   return (
     <div className="stack">
-      <Panel title="Action centre">
-        <ul className="actions-list">
-          {actions.map(([type, name, count, hint]) => (
-            <li key={type}>
-              <Link className={count > 0 ? "action-row action-row-open" : "action-row"} href={list(type)}>
-                <span className={count > 0 ? "action-count action-open" : "action-count"}>{count}</span>
-                <span>
-                  <strong>{name}</strong>
-                  <span className="muted">{count > 0 ? hint : "Nothing to do"}</span>
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-        {w.reportsOutsidePeriod > 0 && (
-          <p className="muted">
-            {w.reportsOutsidePeriod} more report(s) await review outside this period.{" "}
-            <Link className="text-link" href="/attendance">
-              Open all of them
-            </Link>
-          </p>
-        )}
-        {s.unchecked > 0 && <p className="note-box">{s.unchecked} assignment(s) could not be checked for conflicts.</p>}
-      </Panel>
-
       <Panel title="Overview">
         <ul className="kpi-grid">
-          <Tile detail="Draft or confirmed, not ended" href={list("upcoming")} icon="events" title="Upcoming events" value={c.upcoming} />
+          <Tile detail="Not yet started" href={list("upcoming")} icon="events" title="Upcoming events" value={c.upcoming} />
           <Tile detail="In progress" href={list("active")} icon="schedule" title="Active events" value={c.active} />
           <Tile
             detail={s.openShifts ? `${s.ready} of ${s.openShifts} open shifts ready` : "No open shifts in this period"}
@@ -247,175 +223,191 @@ function Figures({ data, query }: { data: View; query: string }) {
               </span>
             )}
           </Tile>
-          <Tile detail="Invitations not answered" href={list("pending")} icon="availability" alert={c.pending > 0} title="Awaiting answers" value={c.pending} />
           <Tile detail={`In ${c.shortages} shift(s)`} href={list("shortages")} icon="alert" alert={s.shortagePlaces > 0} title="Places missing" value={s.shortagePlaces} />
-          <Tile detail={`${s.leadNotNamed} not named, ${s.leadNotConfirmed} not confirmed`} href={list("missingLeads")} icon="profile" alert={c.missingLeads > 0} title="Shifts without a Team Lead" value={c.missingLeads} />
-          <Tile detail="Assignments without a manager decision" href={list("conflicts")} icon="alert" alert={c.conflicts > 0} title="Scheduling conflicts" value={c.conflicts} />
         </ul>
-        <h3 className="chart-title">Events by status</h3>
-        <Bars
-          bars={data.eventsByStatus.map((x) => ({ key: x.status, name: label(x.status), value: x.count, text: String(x.count), href: withQuery("/", filterQuery(params, { status: x.status })) }))}
-          title="Events by status"
-        />
       </Panel>
 
-      <Panel hint="Required places of the events listed below." title="Staffing by event">
+      <Panel title="Action centre">
+        {open.length === 0 ? (
+          <EmptyState>Nothing needs your attention.</EmptyState>
+        ) : (
+          <ul className="actions-list">
+            {open.map(([type, name, count, hint]) => (
+              <li key={type}>
+                <Link className="action-row action-row-open" href={list(type)}>
+                  <span className="action-count action-open">{count}</span>
+                  <span>
+                    <strong>{name}</strong>
+                    <span className="muted">{hint}</span>
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+        {w.reportsOutsidePeriod > 0 && (
+          <p className="muted">
+            {w.reportsOutsidePeriod} more report(s) outside this period.{" "}
+            <Link className="text-link" href="/attendance">
+              Open all
+            </Link>
+          </p>
+        )}
+        {s.unchecked > 0 && <p className="note-box">{s.unchecked} assignment(s) could not be checked for conflicts.</p>}
+      </Panel>
+
+      <Panel title="Staffing by event">
         <StaffingByEvent rows={data.eventTable.rows} />
       </Panel>
 
-      <Panel hint="Upcoming and active events of the period, with all their shifts. Choose a status to see finished or cancelled ones." title="Events">
-        {data.eventTable.rows.length === 0 ? (
-          <EmptyState>No events to show for these filters.</EmptyState>
-        ) : (
-          <div aria-label="Event table" className="table-scroll" role="region" tabIndex={0}>
-            <table className="data-table event-table">
-              <thead>
-                <tr>
-                  <th scope="col">Event</th>
-                  <th scope="col">Dates and venue</th>
-                  <th scope="col">Manager</th>
-                  <th scope="col">Places</th>
-                  <th scope="col">Team Leads</th>
-                  <th scope="col">Planned time</th>
-                  <th scope="col">Confirmed actual</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.eventTable.rows.map((e) => (
-                  <tr key={e.id}>
-                    <th scope="row">
-                      <Link className="text-link" href={`/events/${e.id}`}>
-                        {e.name}
-                      </Link>
-                      <br />
-                      <span className="muted">{label(e.status)}</span>
-                    </th>
-                    <td data-label="Dates and venue">
-                      {formatRange(e.plannedStartAt, e.plannedEndAt)}
-                      <br />
-                      <span className="muted">{e.venue}</span>
-                    </td>
-                    <td data-label="Manager">
-                      {e.manager.displayName}
-                      {!e.manager.active && (
-                        <>
-                          <br />
-                          <Flag tone="bad">Inactive</Flag>
-                        </>
-                      )}
-                    </td>
-                    <td data-label="Places">
-                      {e.staffing.required} required, {e.staffing.confirmed} confirmed, {e.staffing.tentative} pending
-                      {e.staffing.missing > 0 && (
-                        <>
-                          <br />
-                          <Flag tone="bad">{e.staffing.missing} missing</Flag>
-                        </>
-                      )}
-                    </td>
-                    <td data-label="Team Leads">
-                      {e.staffing.shifts === 0 ? "No shifts" : e.staffing.shiftsWithoutConfirmedLead === 0 ? "All confirmed" : <Flag>{e.staffing.shiftsWithoutConfirmedLead} shift(s) without</Flag>}
-                    </td>
-                    <td data-label="Planned time">{formatDuration(e.hours.plannedMs)}</td>
-                    <td data-label="Confirmed actual">
-                      {known(e.hours.actualMs, "Not recorded")}
-                      {e.hours.recordedPlannedMs !== null && (
-                        <>
-                          <br />
-                          <span className="muted">planned for it: {formatDuration(e.hours.recordedPlannedMs)}</span>
-                        </>
-                      )}
-                    </td>
+      {/* Opened again when a further page of the table is asked for. */}
+      <More open={data.eventTable.page > 1}>
+        <Panel hint="Upcoming and active events of the period. Choose a status filter to see finished or cancelled ones." title="Events">
+          {data.eventTable.rows.length === 0 ? (
+            <EmptyState>No events to show for these filters.</EmptyState>
+          ) : (
+            <div aria-label="Event table" className="table-scroll" role="region" tabIndex={0}>
+              <table className="data-table event-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Event</th>
+                    <th scope="col">When and where</th>
+                    <th scope="col">Staffing</th>
+                    <th scope="col">Hours</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {data.eventTable.total > data.eventTable.pageSize && (
-          <nav aria-label="Event pages" className="row spread pager">
-            <span className="muted">
-              Page {data.eventTable.page} of {Math.ceil(data.eventTable.total / data.eventTable.pageSize)}, {data.eventTable.total} events
-            </span>
-            <span className="row">
-              {data.eventTable.page > 1 && (
-                <Link className="text-link" href={withQuery("/", `${query}&page=${data.eventTable.page - 1}`)} scroll={false}>
-                  Previous
-                </Link>
-              )}
-              {data.eventTable.page * data.eventTable.pageSize < data.eventTable.total && (
-                <Link className="text-link" href={withQuery("/", `${query}&page=${data.eventTable.page + 1}`)} scroll={false}>
-                  Next
-                </Link>
-              )}
-            </span>
-          </nav>
-        )}
-      </Panel>
+                </thead>
+                <tbody>
+                  {data.eventTable.rows.map((e) => (
+                    <tr key={e.id}>
+                      <th scope="row">
+                        <Link className="text-link" href={`/events/${e.id}`}>
+                          {e.name}
+                        </Link>
+                        <br />
+                        <span className="muted">{label(e.status)}</span>
+                      </th>
+                      <td data-label="When and where">
+                        {formatRange(e.plannedStartAt, e.plannedEndAt)}
+                        <br />
+                        <span className="muted">
+                          {e.venue} · {e.manager.displayName}
+                        </span>{" "}
+                        {!e.manager.active && <Flag tone="bad">Inactive manager</Flag>}
+                      </td>
+                      <td data-label="Staffing">
+                        {e.staffing.required} required, {e.staffing.confirmed} confirmed, {e.staffing.tentative} pending
+                        <br />
+                        {e.staffing.missing > 0 && <Flag tone="bad">{e.staffing.missing} missing</Flag>}{" "}
+                        {e.staffing.shiftsWithoutConfirmedLead > 0 && <Flag>{e.staffing.shiftsWithoutConfirmedLead} shift(s) without Team Lead</Flag>}
+                      </td>
+                      <td data-label="Hours">
+                        Planned {formatDuration(e.hours.plannedMs)}
+                        <br />
+                        Actual {known(e.hours.actualMs, "Not recorded")}
+                        {e.hours.recordedPlannedMs !== null && <span className="muted"> (planned {formatDuration(e.hours.recordedPlannedMs)})</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {data.eventTable.total > data.eventTable.pageSize && (
+            <nav aria-label="Event pages" className="row spread pager">
+              <span className="muted">
+                Page {data.eventTable.page} of {Math.ceil(data.eventTable.total / data.eventTable.pageSize)}, {data.eventTable.total} events
+              </span>
+              <span className="row">
+                {data.eventTable.page > 1 && (
+                  <Link className="text-link" href={withQuery("/", `${query}&page=${data.eventTable.page - 1}`)} scroll={false}>
+                    Previous
+                  </Link>
+                )}
+                {data.eventTable.page * data.eventTable.pageSize < data.eventTable.total && (
+                  <Link className="text-link" href={withQuery("/", `${query}&page=${data.eventTable.page + 1}`)} scroll={false}>
+                    Next
+                  </Link>
+                )}
+              </span>
+            </nav>
+          )}
+        </Panel>
 
-      <div className="columns">
-        <Panel title="Workforce">
+        <Panel title="Events by status">
+          <Bars
+            bars={data.eventsByStatus.map((x) => ({ key: x.status, name: label(x.status), value: x.count, text: String(x.count), href: withQuery("/", filterQuery(params, { status: x.status })) }))}
+            title="Events by status"
+          />
+        </Panel>
+
+        <div className="columns">
+          <Panel title="Workforce">
+            <Facts
+              items={[
+                ["Declared time off", <Link className="text-link" href={list("unavailable")} key="u">{`${c.unavailable} of ${w.activeEmployees} active employees`}</Link>],
+                ["All planned time", formatDuration(w.plannedMs)],
+                ["Self-reported", known(w.reportedActualMs, "Nothing reported")],
+                ["Late acceptances", <Link className="text-link" href={list("lateAcceptances")} key="l">{c.lateAcceptances}</Link>],
+                ["Late withdrawals", <Link className="text-link" href={list("lateWithdrawals")} key="w">{c.lateWithdrawals}</Link>],
+              ]}
+            />
+            <h3 className="chart-title">Planned workload</h3>
+            {w.confirmedMs + w.tentativeMs === 0 ? (
+              <EmptyState>No planned work in this period.</EmptyState>
+            ) : (
+              <Bars
+                bars={[
+                  { key: "confirmed", name: "Accepted", value: w.confirmedMs, text: formatDuration(w.confirmedMs) },
+                  { key: "tentative", name: "Awaiting", value: w.tentativeMs, text: formatDuration(w.tentativeMs), light: true },
+                ]}
+                title="Planned workload"
+              />
+            )}
+            <h3 className="chart-title">Planned vs actual</h3>
+            {w.confirmedActualMs === null ? (
+              <EmptyState>Not recorded: no confirmed attendance in this period.</EmptyState>
+            ) : (
+              <>
+                <Bars
+                  bars={[
+                    { key: "planned", name: "Planned", value: w.recordedPlannedMs ?? 0, text: known(w.recordedPlannedMs, "Not recorded"), light: true },
+                    { key: "actual", name: "Actual", value: w.confirmedActualMs, text: formatDuration(w.confirmedActualMs) },
+                  ]}
+                  title="Planned vs actual"
+                />
+                <p className="muted">
+                  Only work with confirmed attendance.
+                  {w.approximate && " Hours are approximate."}
+                </p>
+              </>
+            )}
+          </Panel>
+
+          <Panel hint="Accepted assignments that ended, with a planned start in the period. Totals only, never a ranking of people." title="Assignment completion">
+            {c.done + c.openWork + c.notPerformed === 0 ? (
+              <EmptyState>No accepted work of this period has ended.</EmptyState>
+            ) : (
+              <Bars
+                bars={[
+                  { key: "done", name: "Done", value: c.done, text: String(c.done), href: list("done") },
+                  { key: "open", name: "Still open", value: c.openWork, text: String(c.openWork), href: list("openWork") },
+                  { key: "not", name: "Not performed", value: c.notPerformed, text: String(c.notPerformed), href: list("notPerformed") },
+                ]}
+                title="Ended accepted assignments"
+              />
+            )}
+          </Panel>
+        </div>
+
+        <Panel title="Equipment readiness">
           <Facts
             items={[
-              ["Declared time off", <Link className="text-link" href={list("unavailable")} key="u">{`${c.unavailable} of ${w.activeEmployees} active employees`}</Link>],
-              ["All planned time", formatDuration(w.plannedMs)],
-              ["Reported by employees", known(w.reportedActualMs, "Nothing reported")],
-              ["Missing attendance", <Link className="text-link" href={list("attendance")} key="a">{`${c.attendance} assignment(s)`}</Link>],
-              ["Late acceptances", <Link className="text-link" href={list("lateAcceptances")} key="l">{c.lateAcceptances}</Link>],
-              ["Late withdrawals", <Link className="text-link" href={list("lateWithdrawals")} key="w">{c.lateWithdrawals}</Link>],
+              ["Status", "Equipment integration pending"],
+              ["Readiness", "Not available"],
             ]}
           />
-          <h3 className="chart-title">Planned workload</h3>
-          <Bars
-            bars={[
-              { key: "confirmed", name: "Confirmed", value: w.confirmedMs, text: formatDuration(w.confirmedMs) },
-              { key: "tentative", name: "Tentative", value: w.tentativeMs, text: formatDuration(w.tentativeMs), light: true },
-            ]}
-            title="Planned workload"
-          />
-          <h3 className="chart-title">Recorded work: planned and actual</h3>
-          {w.confirmedActualMs === null ? (
-            <EmptyState>Not recorded: no confirmed attendance in this period.</EmptyState>
-          ) : (
-            <Bars
-              bars={[
-                { key: "planned", name: "Planned", value: w.recordedPlannedMs ?? 0, text: known(w.recordedPlannedMs, "Not recorded"), light: true },
-                { key: "actual", name: "Confirmed actual", value: w.confirmedActualMs, text: formatDuration(w.confirmedActualMs) },
-              ]}
-              title="Recorded work: planned and actual"
-            />
-          )}
-          <p className="muted">
-            Both bars cover the same assignments: those with confirmed attendance. Missing attendance is not counted as zero.
-            {w.approximate && " Work crossing the edge of the period is split in proportion, so these hours are approximate."}
-          </p>
         </Panel>
-
-        <Panel title="Assignment completion">
-          {c.done + c.openWork + c.notPerformed === 0 ? (
-            <EmptyState>No accepted work of this period has ended.</EmptyState>
-          ) : (
-            <Bars
-              bars={[
-                { key: "done", name: "Done", value: c.done, text: String(c.done), href: list("done") },
-                { key: "open", name: "Still open", value: c.openWork, text: String(c.openWork), href: list("openWork") },
-                { key: "not", name: "Not performed", value: c.notPerformed, text: String(c.notPerformed), href: list("notPerformed") },
-              ]}
-              title="Ended accepted assignments"
-            />
-          )}
-          <p className="muted">Ended assignments that were accepted, with a planned start in the period. Totals only, never a ranking of people.</p>
-        </Panel>
-      </div>
-
-      <Panel title="Equipment readiness">
-        <Facts
-          items={[
-            ["Status", "Equipment integration pending"],
-            ["Readiness", "Not available"],
-          ]}
-        />
-      </Panel>
+      </More>
     </div>
   );
 }
@@ -428,7 +420,7 @@ export function Dashboard() {
 
   return (
     <>
-      <PageTitle detail={report.data ? `${periodText(report.data.period)} · Tashkent time` : "Tashkent time"} eyebrow="MANAGER WORKSPACE" title="Operations dashboard" />
+      <PageTitle detail={report.data ? periodText(report.data.period) : undefined} info="All times are Tashkent time." title="Operations dashboard" />
       <Filters choices={report.data?.eventChoices ?? []} key={params.get("from") ?? "relative"} />
       {/* A failed or refused selection still leaves the filters usable. */}
       <Query query={report}>{(data) => <Figures data={data} query={query} />}</Query>

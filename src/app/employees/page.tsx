@@ -35,9 +35,7 @@ export default async function EmployeesPage({ searchParams }: PageProps) {
       <AppHeader nav={MANAGER_NAV} />
       <section className="welcome compact profile-head">
         <div>
-          <p className="eyebrow">EMPLOYEE DIRECTORY</p>
           <h1>Employees</h1>
-          <p className="subheading">Search, filter and maintain professional information for every employee.</p>
         </div>
         {canRegister && (
           <div className="head-actions">

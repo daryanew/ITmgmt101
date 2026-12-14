@@ -32,7 +32,7 @@ export function EventList() {
 
   return (
     <>
-      <PageTitle eyebrow="EVENTS" title="Events">
+      <PageTitle title="Events">
         <Link className="button-primary" href="/events/new">
           New event
         </Link>

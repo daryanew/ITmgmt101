@@ -5,7 +5,7 @@
 
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
-import { ActionResult, ConfirmDialog, DateTimeField, Dialog, EmptyState, Field, MorePages, PageTitle, Panel, Query } from "@/components/ui";
+import { ActionResult, ConfirmDialog, DateTimeField, Dialog, EmptyState, Field, More, MorePages, PageTitle, Panel, Query } from "@/components/ui";
 import { useAction, useData, usePages, type ActionState } from "@/components/ui/data";
 import { api } from "@/lib/client/api";
 import { UNAVAILABILITY_REASONS, addDays, formatRange, inputToIso, isoToInput, label, startOfDay, today } from "@/lib/client/format";
@@ -106,10 +106,10 @@ export function TimeOffEditor({ userId }: { userId?: string }) {
       <Panel
         actions={
           <button aria-pressed={past} className="button-secondary" onClick={() => setPast(!past)} type="button">
-            {past ? "Show current and future" : "Show past"}
+            {past ? "Show upcoming" : "Show past"}
           </button>
         }
-        title={past ? "Past time off" : "Current and future time off"}
+        title={past ? "Past time off" : "Upcoming time off"}
       >
         <Query query={query}>
           {({ pages }) => {
@@ -177,7 +177,7 @@ export function TeamAvailability() {
   const team = useData<{ workers: Array<{ id: string; displayName: string; isActive: boolean }> }>("/api/team");
   return (
     <>
-      <PageTitle detail="Time off that employees declared. It warns about conflicts; it is not an approval process." eyebrow="AVAILABILITY" title="Team time off" />
+      <PageTitle info="Time off that employees declared. It warns about conflicts; it is not an approval process." title="Team time off" />
       <div className="toolbar">
         <div className="row">
           <Field label="From">
@@ -191,7 +191,7 @@ export function TeamAvailability() {
             </select>
           </Field>
         </div>
-        <Field label="Edit one person's time off">
+        <Field label="Edit time off for">
           <select onChange={(e) => e.target.value && window.location.assign(`/employees/${e.target.value}#time-off`)} value="">
             <option value="">Choose a team member</option>
             {(team.data?.workers ?? []).map((w) => (
@@ -213,7 +213,7 @@ export function TeamAvailability() {
               <Panel title="Who is away">
                 <TimeOffTimeline days={days} from={from} names={names} records={records} />
               </Panel>
-              <Panel title="Declared time off">
+              <More summary={`All records (${records.length}${query.hasNextPage ? "+" : ""})`}>
               <ul className="plain-list">
                 {records.map((u) => (
                   <li className="item" key={u.id}>
@@ -228,7 +228,7 @@ export function TeamAvailability() {
                 ))}
               </ul>
               <MorePages query={query} />
-              </Panel>
+              </More>
             </div>
           );
         }}

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { InfoTip } from "@/components/ui";
 import { Avatar } from "@/components/ui/avatar";
 import {
   assignmentStatuses,
@@ -249,8 +250,7 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
         <section className="workspace-panel" aria-labelledby="assignments-heading">
           <div className="section-heading">
             <div>
-              <p className="eyebrow">WORKFLOW</p>
-              <h2 id="assignments-heading">Assignments</h2>
+              <h2 id="assignments-heading">Tasks</h2>
             </div>
             <span className="count-label">
               {visibleAssignments.length === assignments.length
@@ -258,10 +258,9 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
                 : `${visibleAssignments.length} of ${assignments.length}`}
             </span>
           </div>
-          <details className="new-task" open>
+          <details className="new-task">
             <summary>New assignment</summary>
           <form className="workspace-form" onSubmit={createAssignment}>
-            <h3>Create an assignment</h3>
             <label>
               Title
               <input
@@ -327,18 +326,6 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
                   <option key={worker.id} value={worker.id}>
                     {worker.displayName}{worker.isActive ? "" : " (inactive)"}
                   </option>
-                ))}
-              </select>
-            </label>
-            <label className="status-control">
-              <span>Status</span>
-              <select
-                onChange={(event) => setFilterStatus(isAssignmentStatus(event.target.value) ? event.target.value : "")}
-                value={filterStatus}
-              >
-                <option value="">All statuses</option>
-                {assignmentStatuses.map((status) => (
-                  <option key={status} value={status}>{statusLabels[status]}</option>
                 ))}
               </select>
             </label>
@@ -455,18 +442,20 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
         <section className="workspace-panel" aria-labelledby="team-heading">
           <div className="section-heading">
             <div>
-              <p className="eyebrow">PEOPLE</p>
-              <h2 id="team-heading">Team members</h2>
+              <span className="title-line">
+                <h2 id="team-heading">Team members</h2>
+                <InfoTip about="Team members">Profiles, specializations and account status are managed in the employee directory.</InfoTip>
+              </span>
             </div>
             <span className="count-label">{activeWorkers.length} active</span>
           </div>
           <p className="form-hint panel-hint">
-            Profiles, specializations and account status are managed in the{" "}
-            <Link href="/employees">employee directory</Link>.
+            <Link href="/employees">Employee directory</Link>
           </p>
           {canRegister && (
+            <details className="new-task">
+              <summary>Add a team member</summary>
             <form className="workspace-form" onSubmit={addWorker}>
-              <h3>Add a team member</h3>
               <label>
                 Display name
                 <input
@@ -487,11 +476,12 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
                   value={telegramId}
                 />
               </label>
-              <p className="form-hint">A numeric Telegram user ID is required; usernames are not unique.</p>
+              <p className="form-hint">Use the numeric ID, not the username.</p>
               <button className="primary-button" disabled={saving} type="submit">
                 Add worker
               </button>
             </form>
+            </details>
           )}
           {loading ? (
             <p className="empty-state">Loading team…</p>

@@ -9,7 +9,7 @@ export default async function Page() {
   await requirePagePermission("availability.manage_own");
   return (
     <PageShell role="WORKER">
-      <PageTitle detail="Tell managers when you cannot work. It warns about conflicts; it does not change assignments." eyebrow="AVAILABILITY" title="My time off" />
+      <PageTitle info="Tell managers when you cannot work. It warns about conflicts; it does not change assignments." title="My time off" />
       <TimeOffEditor />
     </PageShell>
   );

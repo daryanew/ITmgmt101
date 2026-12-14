@@ -164,7 +164,7 @@ export function MyAttendance() {
   const query = usePages<OwnAttendanceList>("/api/me/attendance?");
   return (
     <>
-      <PageTitle detail="Work you accepted that has started. Only confirmed values count as your actual time." eyebrow="ATTENDANCE" title="My attendance">
+      <PageTitle info="Work you accepted that has started. Only confirmed values count as your actual time." title="My attendance">
         <Link className="button-secondary" href="/my/workload">
           My workload
         </Link>

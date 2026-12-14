@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { InfoTip } from "@/components/ui";
 import type { AssignmentSummary } from "@/lib/assignments/service";
 import type { EmployeeDto } from "@/lib/employees/dto";
 import { RoleBadge, SpecializationChips, StatusBadge } from "./badges";
@@ -26,7 +27,7 @@ export function EmployeeProfileView({ employee, assignmentSummary, assignmentsHr
   return (
     <div className="profile-layout">
       <section className="profile-section">
-        <h2>Professional information</h2>
+        <h2>Profile</h2>
         <dl className="profile-grid">
           <div>
             <dt>Job title</dt>
@@ -65,7 +66,7 @@ export function EmployeeProfileView({ employee, assignmentSummary, assignmentsHr
       {showNotes && (
         <section className="profile-section">
           <h2>Manager notes</h2>
-          <p className="section-hint">Visible to managers only.</p>
+          <p className="section-hint">Managers only.</p>
           {employee.managerNotes ? (
             <p className="notes-text">{employee.managerNotes}</p>
           ) : (
@@ -77,14 +78,16 @@ export function EmployeeProfileView({ employee, assignmentSummary, assignmentsHr
       {assignmentSummary && (
         <section className="profile-section">
           <div className="section-title-row">
-            <h2>Assignment Summary</h2>
+            <span className="title-line">
+              <h2>Tasks</h2>
+              <InfoTip about="Tasks">Assigned tasks by status. Task counts are not a measure of workload.</InfoTip>
+            </span>
             {assignmentsHref && assignmentSummary.total > 0 && (
               <Link className="text-link" href={assignmentsHref}>
                 View assignments
               </Link>
             )}
           </div>
-          <p className="section-hint">Number of assigned tasks by status. Task counts are not a measure of workload.</p>
           {assignmentSummary.total === 0 ? (
             <p className="muted-text">No assignments yet.</p>
           ) : (
@@ -107,7 +110,7 @@ export function EmployeeProfileView({ employee, assignmentSummary, assignmentsHr
       {account && (
         <section className="profile-section">
           <h2>Account</h2>
-          <p className="section-hint">Visible to account administrators only.</p>
+          <p className="section-hint">Administrators only.</p>
           <dl className="profile-grid">
             <div>
               <dt>Telegram user ID</dt>

@@ -6,7 +6,7 @@ import timeGridPlugin from "@fullcalendar/timegrid";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { EmptyState, Field, Flag, MorePages, PageTitle, Query } from "@/components/ui";
+import { EmptyState, Field, Flag, InfoTip, MorePages, PageTitle, Query } from "@/components/ui";
 import { Legend } from "@/components/ui/charts";
 import { usePages } from "@/components/ui/data";
 import { SHIFT_KINDS, addDays, formatDay, formatRange, label, startOfDay, today, wallTime } from "@/lib/client/format";
@@ -119,7 +119,7 @@ export function ScheduleBoard({ initialView, initialDate, canManage }: { initial
 
   return (
     <>
-      <PageTitle eyebrow="SCHEDULE" title="Shifts">
+      <PageTitle title="Shifts">
         {canManage && (
           <Link className="button-primary" href="/schedule/new">
             New shift
@@ -210,8 +210,10 @@ export function ScheduleBoard({ initialView, initialDate, canManage }: { initial
                   timeZone="UTC"
                 />
                 <MorePages auto query={query} />
-                <Legend items={STATES} />
-                <p className="muted">Numbers are confirmed / assigned people. “!” and amber mean a requirement or the Team Lead is still open.</p>
+                <div className="row">
+                  <Legend items={STATES} />
+                  <InfoTip about="the calendar">Numbers are confirmed / assigned people. “!” and amber mean a requirement or the Team Lead is still open.</InfoTip>
+                </div>
               </div>
             )}
             {view === "list" &&

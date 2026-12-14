@@ -5,7 +5,7 @@
 
 import Link from "next/link";
 import { useState, type FormEvent, type ReactNode } from "react";
-import { ActionResult, Dialog, EmptyState, Field, Flag, MorePages, PageTitle, Panel, Query } from "@/components/ui";
+import { ActionResult, Dialog, EmptyState, Field, Flag, More, MorePages, PageTitle, Panel, Query } from "@/components/ui";
 import { useAction, useData, usePages, type ActionState } from "@/components/ui/data";
 import { api } from "@/lib/client/api";
 import { ATTENDANCE_OUTCOMES, CORRECTION_REASONS, RETURN_REASONS, formatDuration, formatRange, formatWhen, label, today } from "@/lib/client/format";
@@ -375,27 +375,23 @@ function QueueList({ queue, empty }: { queue: string; empty: string }) {
   );
 }
 
-/** The current month at a glance, from the performance report. */
+/** The current month, from the performance report. */
 function MonthSummary() {
   const report = useData<TeamPerformance>(`/api/performance?period=month&date=${today()}`);
   return (
-    <Panel
-      actions={
-        <Link className="text-link" href="/performance">
-          Details by person
-        </Link>
-      }
-      title="This month"
-    >
+    <More summary="This month's statistics">
       <Query query={report}>
         {(data) => (
           <>
             <p className="muted">{periodText(data.period)}</p>
             <AttendanceCharts figures={teamFigures(data)} />
+            <Link className="text-link" href="/performance">
+              Details by person
+            </Link>
           </>
         )}
       </Query>
-    </Panel>
+    </More>
   );
 }
 
@@ -404,7 +400,7 @@ export function AttendanceQueues() {
   const current = QUEUES.find(([key]) => key === queue) ?? QUEUES[0];
   return (
     <>
-      <PageTitle detail="Reports to review and finished work without confirmed attendance." eyebrow="ATTENDANCE" title="Attendance">
+      <PageTitle info="Reports to review and finished work without confirmed attendance." title="Attendance">
         <Link className="button-secondary" href="/performance">
           Performance
         </Link>

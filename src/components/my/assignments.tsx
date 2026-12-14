@@ -213,7 +213,7 @@ export function MySchedule() {
   };
   return (
     <>
-      <PageTitle eyebrow="MY SCHEDULE" title={past ? "Past shifts" : "Upcoming shifts"} />
+      <PageTitle title={past ? "Past shifts" : "Upcoming shifts"} />
       <div className="toolbar">
         <div aria-label="Which shifts" className="segmented" role="group">
           <button aria-pressed={!past} onClick={() => choose(false)} type="button">

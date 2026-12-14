@@ -216,14 +216,76 @@ export function ConfirmDialog({ title, children, confirm, danger, pending, reaso
   );
 }
 
+// ---- compact views ----
+
+/** A short explanation behind an "i" button: opened by click or keyboard, closed by Escape or leaving it. */
+export function InfoTip({ about, children }: { about: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <span className="info-tip">
+      <button
+        aria-controls={id}
+        aria-expanded={open}
+        aria-label={`About ${about}`}
+        onBlur={() => setOpen(false)}
+        onClick={(e) => {
+          e.currentTarget.focus();
+          setOpen(!open);
+        }}
+        onKeyDown={(e) => e.key === "Escape" && setOpen(false)}
+        type="button"
+      >
+        i
+      </button>
+      <span className="info-text" hidden={!open} id={id} role="note">
+        {children}
+      </span>
+    </span>
+  );
+}
+
+/** Headline figures. An unknown value is passed in as words, never as zero. */
+export function Kpis({ items }: { items: Array<{ title: string; value: ReactNode; detail?: ReactNode; info?: string; alert?: boolean }> }) {
+  return (
+    <ul className="kpi-grid">
+      {items.map((item) => (
+        <li key={item.title}>
+          <div className={item.alert ? "kpi kpi-alert" : "kpi"}>
+            <span className="kpi-title">
+              {item.title}
+              {item.info && <InfoTip about={item.title}>{item.info}</InfoTip>}
+            </span>
+            <span className={typeof item.value === "string" && /^[A-Z][a-z]/.test(item.value) ? "kpi-value kpi-words" : "kpi-value"}>{item.value}</span>
+            {item.detail && <span className="kpi-detail">{item.detail}</span>}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Secondary figures, collapsed until asked for. */
+export function More({ summary = "Detailed statistics", open, children }: { summary?: string; open?: boolean; children: ReactNode }) {
+  return (
+    <details className="more" open={open}>
+      <summary>{summary}</summary>
+      <div className="stack">{children}</div>
+    </details>
+  );
+}
+
 // ---- layout ----
 
-export function PageTitle({ eyebrow, title, detail, children }: { eyebrow: string; title: string; detail?: ReactNode; children?: ReactNode }) {
+export function PageTitle({ eyebrow, title, detail, info, children }: { eyebrow?: string; title: string; detail?: ReactNode; info?: string; children?: ReactNode }) {
   return (
     <section className="page-title">
       <div>
-        <p className="eyebrow">{eyebrow}</p>
-        <h1>{title}</h1>
+        {eyebrow && <p className="eyebrow">{eyebrow}</p>}
+        <div className="title-line">
+          <h1>{title}</h1>
+          {info && <InfoTip about={title}>{info}</InfoTip>}
+        </div>
         {detail && <div className="page-detail">{detail}</div>}
       </div>
       {children && <div className="head-actions">{children}</div>}
@@ -236,10 +298,12 @@ export function Panel({ title, hint, actions, children }: { title: string; hint?
   return (
     <section aria-labelledby={id} className="profile-section">
       <div className="section-title-row">
-        <h2 id={id}>{title}</h2>
+        <span className="title-line">
+          <h2 id={id}>{title}</h2>
+          {hint && <InfoTip about={title}>{hint}</InfoTip>}
+        </span>
         {actions}
       </div>
-      {hint && <p className="section-hint">{hint}</p>}
       {children}
     </section>
   );
