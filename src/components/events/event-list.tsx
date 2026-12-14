@@ -2,12 +2,12 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { EmptyState, Field, Flag, MorePages, PageTitle, Query } from "@/components/ui";
+import { EmptyState, Field, MorePages, PageTitle, Query } from "@/components/ui";
 import { useData, usePages } from "@/components/ui/data";
-import { addDays, formatRange, label, startOfDay } from "@/lib/client/format";
+import { addDays, label, startOfDay } from "@/lib/client/format";
 import type { EventList as EventPage, EventManagers } from "@/lib/client/types";
 import { EVENT_STATUSES, EVENT_TYPES } from "@/lib/events/types";
-import { EventStatus } from "./event-status";
+import { EventCard } from "./event-card";
 
 export function EventList() {
   const [search, setSearch] = useState("");
@@ -39,7 +39,7 @@ export function EventList() {
       </PageTitle>
       <div className="toolbar">
         <form
-          className="row"
+          className="row control-row"
           onSubmit={(e) => {
             e.preventDefault();
             setQ(search.trim());
@@ -53,7 +53,7 @@ export function EventList() {
             Search
           </button>
         </form>
-        <div className="row">
+        <div className="row control-row">
           <Field label="Status">
             <select onChange={(e) => setStatus(e.target.value)} value={status}>
               <option value="">All</option>
@@ -97,23 +97,10 @@ export function EventList() {
           const events = pages.flatMap((p) => p.events);
           if (events.length === 0) return <EmptyState>{filtered ? "No events match these filters." : "No events yet."}</EmptyState>;
           return (
-            <ul className="plain-list">
+            <ul className="card-grid">
               {events.map((event) => (
                 <li key={event.id}>
-                  <Link className="item" href={`/events/${event.id}`}>
-                    <h2>{event.name}</h2>
-                    <p>
-                      {formatRange(event.plannedStartAt, event.plannedEndAt)} · {event.venue}
-                    </p>
-                    <p className="muted">
-                      {label(event.type)}
-                      {event.clientName && ` · ${event.clientName}`} · {event.manager.displayName} · {event.shiftCount} {event.shiftCount === 1 ? "shift" : "shifts"}
-                    </p>
-                    <span className="row">
-                      <EventStatus status={event.status} />
-                      {!event.manager.active && <Flag>Manager is inactive</Flag>}
-                    </span>
-                  </Link>
+                  <EventCard event={event} />
                 </li>
               ))}
             </ul>

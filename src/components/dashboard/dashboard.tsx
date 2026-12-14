@@ -8,6 +8,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { periodText } from "@/components/scheduling/period";
 import { EmptyState, Facts, Field, Flag, PageTitle, Panel, Query } from "@/components/ui";
+import { ChartArea, Legend, StackedBar } from "@/components/ui/charts";
+import { Icon, type IconName } from "@/components/ui/icons";
 import { useData } from "@/components/ui/data";
 import { formatDuration, formatRange, label, today } from "@/lib/client/format";
 import type { getDashboard } from "@/lib/dashboard/service";
@@ -103,11 +105,14 @@ function Filters({ choices }: { choices: View["eventChoices"] }) {
 }
 
 /** One headline figure with the list behind it. */
-function Tile({ title, value, detail, href, children }: { title: string; value: ReactNode; detail: string; href: string; children?: ReactNode }) {
+function Tile({ title, value, detail, href, icon, alert, children }: { title: string; value: ReactNode; detail: string; href: string; icon: IconName; alert?: boolean; children?: ReactNode }) {
   return (
     <li>
-      <Link className="kpi" href={href}>
-        <span className="kpi-title">{title}</span>
+      <Link className={alert ? "kpi kpi-alert" : "kpi"} href={href}>
+        <span className="kpi-title">
+          {title}
+          <Icon name={icon} />
+        </span>
         <span className="kpi-value">{value}</span>
         {children}
         <span className="kpi-detail">{detail}</span>
@@ -136,6 +141,50 @@ function Bars({ bars, title }: { bars: Bar[]; title: string }) {
   );
 }
 
+const STAFFING = { confirmed: "#2f6b3a", tentative: "#7fb046", missing: "#c2412d" };
+
+/** Required places of the listed events: filled, awaiting an answer, and missing. */
+function StaffingByEvent({ rows }: { rows: View["eventTable"]["rows"] }) {
+  const staffed = rows.filter((e) => e.staffing.confirmed + e.staffing.tentative + e.staffing.missing > 0);
+  if (staffed.length === 0) return <EmptyState>No places are required by these events.</EmptyState>;
+  return (
+    <ChartArea>
+      <ul className="staffing-chart">
+        {staffed.map((e) => {
+          const s = e.staffing;
+          return (
+            <li key={e.id}>
+              <span className="row spread">
+                <Link className="text-link" href={`/events/${e.id}`}>
+                  {e.name}
+                </Link>
+                <span className="muted">
+                  {s.confirmed} confirmed · {s.tentative} awaiting · {s.missing} missing
+                </span>
+              </span>
+              <StackedBar
+                label={e.name}
+                segments={[
+                  { key: "confirmed", name: "Confirmed", value: s.confirmed, text: String(s.confirmed), color: STAFFING.confirmed },
+                  { key: "tentative", name: "Awaiting answer", value: s.tentative, text: String(s.tentative), color: STAFFING.tentative },
+                  { key: "missing", name: "Missing", value: s.missing, text: String(s.missing), color: STAFFING.missing },
+                ]}
+              />
+            </li>
+          );
+        })}
+      </ul>
+      <Legend
+        items={[
+          { key: "confirmed", name: "Confirmed", color: STAFFING.confirmed },
+          { key: "tentative", name: "Awaiting answer", color: STAFFING.tentative },
+          { key: "missing", name: "Missing", color: STAFFING.missing },
+        ]}
+      />
+    </ChartArea>
+  );
+}
+
 const known = (ms: number | null, unknown: string) => (ms === null ? unknown : formatDuration(ms));
 
 function Figures({ data, query }: { data: View; query: string }) {
@@ -159,7 +208,7 @@ function Figures({ data, query }: { data: View; query: string }) {
         <ul className="actions-list">
           {actions.map(([type, name, count, hint]) => (
             <li key={type}>
-              <Link className="action-row" href={list(type)}>
+              <Link className={count > 0 ? "action-row action-row-open" : "action-row"} href={list(type)}>
                 <span className={count > 0 ? "action-count action-open" : "action-count"}>{count}</span>
                 <span>
                   <strong>{name}</strong>
@@ -182,11 +231,13 @@ function Figures({ data, query }: { data: View; query: string }) {
 
       <Panel title="Overview">
         <ul className="kpi-grid">
-          <Tile detail="Draft or confirmed, not ended" href={list("upcoming")} title="Upcoming events" value={c.upcoming} />
-          <Tile detail="In progress" href={list("active")} title="Active events" value={c.active} />
+          <Tile detail="Draft or confirmed, not ended" href={list("upcoming")} icon="events" title="Upcoming events" value={c.upcoming} />
+          <Tile detail="In progress" href={list("active")} icon="schedule" title="Active events" value={c.active} />
           <Tile
             detail={s.openShifts ? `${s.ready} of ${s.openShifts} open shifts ready` : "No open shifts in this period"}
             href={list("notReady")}
+            icon="people"
+            alert={s.ready < s.openShifts}
             title="Staffing readiness"
             value={s.openShifts ? `${Math.floor((s.ready / s.openShifts) * 100)}%` : "Not available"}
           >
@@ -196,16 +247,20 @@ function Figures({ data, query }: { data: View; query: string }) {
               </span>
             )}
           </Tile>
-          <Tile detail="Invitations not answered" href={list("pending")} title="Awaiting answers" value={c.pending} />
-          <Tile detail={`In ${c.shortages} shift(s)`} href={list("shortages")} title="Places missing" value={s.shortagePlaces} />
-          <Tile detail={`${s.leadNotNamed} not named, ${s.leadNotConfirmed} not confirmed`} href={list("missingLeads")} title="Shifts without a Team Lead" value={c.missingLeads} />
-          <Tile detail="Assignments without a manager decision" href={list("conflicts")} title="Scheduling conflicts" value={c.conflicts} />
+          <Tile detail="Invitations not answered" href={list("pending")} icon="availability" alert={c.pending > 0} title="Awaiting answers" value={c.pending} />
+          <Tile detail={`In ${c.shortages} shift(s)`} href={list("shortages")} icon="alert" alert={s.shortagePlaces > 0} title="Places missing" value={s.shortagePlaces} />
+          <Tile detail={`${s.leadNotNamed} not named, ${s.leadNotConfirmed} not confirmed`} href={list("missingLeads")} icon="profile" alert={c.missingLeads > 0} title="Shifts without a Team Lead" value={c.missingLeads} />
+          <Tile detail="Assignments without a manager decision" href={list("conflicts")} icon="alert" alert={c.conflicts > 0} title="Scheduling conflicts" value={c.conflicts} />
         </ul>
         <h3 className="chart-title">Events by status</h3>
         <Bars
           bars={data.eventsByStatus.map((x) => ({ key: x.status, name: label(x.status), value: x.count, text: String(x.count), href: withQuery("/", filterQuery(params, { status: x.status })) }))}
           title="Events by status"
         />
+      </Panel>
+
+      <Panel hint="Required places of the events listed below." title="Staffing by event">
+        <StaffingByEvent rows={data.eventTable.rows} />
       </Panel>
 
       <Panel hint="Upcoming and active events of the period, with all their shifts. Choose a status to see finished or cancelled ones." title="Events">
@@ -235,12 +290,12 @@ function Figures({ data, query }: { data: View; query: string }) {
                       <br />
                       <span className="muted">{label(e.status)}</span>
                     </th>
-                    <td>
+                    <td data-label="Dates and venue">
                       {formatRange(e.plannedStartAt, e.plannedEndAt)}
                       <br />
                       <span className="muted">{e.venue}</span>
                     </td>
-                    <td>
+                    <td data-label="Manager">
                       {e.manager.displayName}
                       {!e.manager.active && (
                         <>
@@ -249,7 +304,7 @@ function Figures({ data, query }: { data: View; query: string }) {
                         </>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Places">
                       {e.staffing.required} required, {e.staffing.confirmed} confirmed, {e.staffing.tentative} pending
                       {e.staffing.missing > 0 && (
                         <>
@@ -258,11 +313,11 @@ function Figures({ data, query }: { data: View; query: string }) {
                         </>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Team Leads">
                       {e.staffing.shifts === 0 ? "No shifts" : e.staffing.shiftsWithoutConfirmedLead === 0 ? "All confirmed" : <Flag>{e.staffing.shiftsWithoutConfirmedLead} shift(s) without</Flag>}
                     </td>
-                    <td>{formatDuration(e.hours.plannedMs)}</td>
-                    <td>
+                    <td data-label="Planned time">{formatDuration(e.hours.plannedMs)}</td>
+                    <td data-label="Confirmed actual">
                       {known(e.hours.actualMs, "Not recorded")}
                       {e.hours.recordedPlannedMs !== null && (
                         <>

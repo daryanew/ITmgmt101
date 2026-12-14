@@ -3,6 +3,7 @@ import Script from "next/script";
 import { Providers } from "@/components/ui/providers";
 import "./globals.css";
 import "./scheduling.css";
+import "./design.css";
 
 export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
 

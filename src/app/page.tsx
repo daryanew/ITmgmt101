@@ -83,7 +83,7 @@ function WorkerWorkspace({ displayName }: { displayName: string }) {
       </section>
       <EmployeeHome />
       <MyAssignments />
-      <footer className="page-footer">IOSIS OPERATIONS HUB <span>FOUNDATION PREVIEW</span></footer>
+      <footer className="page-footer">IOSIS OPERATIONS HUB <span>TIMES ARE ASIA/TASHKENT</span></footer>
     </main>
   );
 }
@@ -100,7 +100,7 @@ function AccessNotConfigured() {
         <h1>Your access is not set up yet.</h1>
         <p className="subheading">Your account does not have a workspace role. Ask a manager to configure your access.</p>
       </section>
-      <footer className="page-footer">IOSIS OPERATIONS HUB <span>FOUNDATION PREVIEW</span></footer>
+      <footer className="page-footer">IOSIS OPERATIONS HUB <span>TIMES ARE ASIA/TASHKENT</span></footer>
     </main>
   );
 }

@@ -32,7 +32,7 @@ export default async function TeamPage({ searchParams }: PageProps) {
         <p className="subheading">Allocate work to your team and keep it moving.</p>
       </section>
       <TeamWorkspace canRegister={canRegister} initialAssignee={assignee} initialStatus={status} />
-      <footer className="page-footer">IOSIS OPERATIONS HUB <span>ASSIGNMENTS</span></footer>
+      <footer className="page-footer">IOSIS OPERATIONS HUB <span>TIMES ARE ASIA/TASHKENT</span></footer>
     </main>
   );
 }

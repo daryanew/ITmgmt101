@@ -7,8 +7,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState, Field, Flag, MorePages, PageTitle, Query } from "@/components/ui";
+import { Legend } from "@/components/ui/charts";
 import { usePages } from "@/components/ui/data";
-import { SHIFT_KINDS, addDays, formatRange, label, startOfDay, today, wallTime } from "@/lib/client/format";
+import { SHIFT_KINDS, addDays, formatDay, formatRange, label, startOfDay, today, wallTime } from "@/lib/client/format";
 import type { Shift, ShiftStaffingSummary } from "@/lib/client/types";
 
 type Page = { shifts: Shift[]; staffing: Record<string, ShiftStaffingSummary>; nextCursor: string | null };
@@ -42,6 +43,26 @@ export function StaffingBadges({ shift, staffing }: { shift: Shift; staffing: Sh
       {staffing.teamLead !== "CONFIRMED" && <Flag>{staffing.teamLead === "REQUIRED" ? "No Team Lead" : "Team Lead not confirmed"}</Flag>}
     </span>
   );
+}
+
+/** One colour per state, the same in the calendar, the list and the legend. */
+const STATES = [
+  { key: "ok", name: "Staffed", color: "var(--good)" },
+  { key: "shift-gap", name: "People or Team Lead still open", color: "var(--warn)" },
+  { key: "shift-cancelled", name: "Cancelled", color: "var(--idle)" },
+];
+
+const stateOf = (shift: Shift, counts: ShiftStaffingSummary | undefined) =>
+  shift.status === "CANCELLED" ? "shift-cancelled" : counts && (counts.missing > 0 || counts.teamLead !== "CONFIRMED") ? "shift-gap" : "";
+
+/** Shifts under the business date each one starts on, in the order received. */
+function byDay(shifts: Shift[]) {
+  const days = new Map<string, Shift[]>();
+  for (const shift of shifts) {
+    const day = wallTime(shift.startsAt).slice(0, 10);
+    days.set(day, [...(days.get(day) ?? []), shift]);
+  }
+  return [...days];
 }
 
 export function ScheduleBoard({ initialView, initialDate, canManage }: { initialView: string; initialDate: string; canManage: boolean }) {
@@ -85,7 +106,7 @@ export function ScheduleBoard({ initialView, initialDate, canManage }: { initial
       end: wallTime(shift.endsAt),
       url: `/schedule/${shift.id}`,
       title: `${shift.title}${counts && shift.status !== "CANCELLED" ? ` · ${counts.confirmed}/${counts.activeAssignments}${gap ? " !" : ""}` : ""}`,
-      className: shift.status === "CANCELLED" ? "shift-cancelled" : gap ? "shift-gap" : "",
+      className: stateOf(shift, counts),
     };
   });
 
@@ -158,8 +179,19 @@ export function ScheduleBoard({ initialView, initialDate, canManage }: { initial
                   dayCellDidMount={(cell) => cell.el.removeAttribute("aria-labelledby")}
                   dayMaxEvents={4}
                   displayEventEnd
+                  eventContent={(info) => {
+                    const [starts, ends] = info.timeText.split(" - ");
+                    return (
+                      <div className="shift-chip" title={`${info.timeText} ${info.event.title}`}>
+                        <b>
+                          {starts}
+                          {ends && <span className="chip-end"> - {ends}</span>}
+                        </b>
+                        <span>{info.event.title}</span>
+                      </div>
+                    );
+                  }}
                   eventDisplay="block"
-                  eventTextColor="#fff"
                   eventClick={(info) => {
                     info.jsEvent.preventDefault();
                     router.push(info.event.url);
@@ -178,6 +210,7 @@ export function ScheduleBoard({ initialView, initialDate, canManage }: { initial
                   timeZone="UTC"
                 />
                 <MorePages auto query={query} />
+                <Legend items={STATES} />
                 <p className="muted">Numbers are confirmed / assigned people. “!” and amber mean a requirement or the Team Lead is still open.</p>
               </div>
             )}
@@ -185,20 +218,25 @@ export function ScheduleBoard({ initialView, initialDate, canManage }: { initial
               (shifts.length === 0 ? (
                 <EmptyState>No shifts in the 31 days from this date.</EmptyState>
               ) : (
-                <ul className="plain-list">
-                  {shifts.map((shift) => (
-                    <li key={shift.id}>
-                      <Link className="item" href={`/schedule/${shift.id}`}>
-                        <h3>{shift.title}</h3>
-                        <p>
-                          {formatRange(shift.startsAt, shift.endsAt)}
-                          {shift.locationLabel && ` · ${shift.locationLabel}`} · {label(shift.kind)}
-                        </p>
-                        <StaffingBadges shift={shift} staffing={staffing[shift.id]} />
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
+                byDay(shifts).map(([day, items]) => (
+                  <section aria-label={formatDay(day)} key={day}>
+                    <h2 className="day-group">{formatDay(day)}</h2>
+                    <ul className="plain-list">
+                      {items.map((shift) => (
+                        <li key={shift.id}>
+                          <Link className={`item shift-row ${stateOf(shift, staffing[shift.id])}`} href={`/schedule/${shift.id}`}>
+                            <h3>{shift.title}</h3>
+                            <p>
+                              {formatRange(shift.startsAt, shift.endsAt)}
+                              {shift.locationLabel && ` · ${shift.locationLabel}`} · {label(shift.kind)}
+                            </p>
+                            <StaffingBadges shift={shift} staffing={staffing[shift.id]} />
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ))
               ))}
             {view === "list" && <MorePages query={query} />}
           </>

@@ -8,8 +8,11 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { ActionResult, Dialog, EmptyState, Field, Flag, MorePages, PageTitle, Panel, Query } from "@/components/ui";
 import { useAction, useData, usePages, type ActionState } from "@/components/ui/data";
 import { api } from "@/lib/client/api";
-import { ATTENDANCE_OUTCOMES, CORRECTION_REASONS, RETURN_REASONS, formatDuration, formatRange, formatWhen, label } from "@/lib/client/format";
-import type { AttendanceQueueList, ManagerAttendance } from "@/lib/client/types";
+import { ATTENDANCE_OUTCOMES, CORRECTION_REASONS, RETURN_REASONS, formatDuration, formatRange, formatWhen, label, today } from "@/lib/client/format";
+import type { AttendanceQueueList, ManagerAttendance, TeamPerformance } from "@/lib/client/types";
+import { Avatar } from "@/components/ui/avatar";
+import { AttendanceCharts, teamFigures } from "./attendance-summary";
+import { periodText } from "./period";
 import { ValuesFacts, ValuesFields, initialValues, valuesBody, type StoredValues } from "./attendance-fields";
 
 const attendedOutcome = (outcome: string) => outcome === "FULL_ATTENDANCE" || outcome === "PARTIAL_ATTENDANCE";
@@ -345,9 +348,13 @@ function QueueList({ queue, empty }: { queue: string; empty: string }) {
               <ul className="plain-list">
                 {items.map((item) => (
                   <li key={item.assignmentId}>
-                    <Link className="item" href={`/schedule/assignments/${item.assignmentId}`}>
-                      <div className="row spread">
-                        <h3>{item.employeeName}</h3>
+                    <Link className="item queue-row" href={`/schedule/assignments/${item.assignmentId}`}>
+                        <span className="person">
+                          <Avatar name={item.employeeName} />
+                          <h3>{item.employeeName}</h3>
+                        </span>
+                      <p>{item.shiftTitle}</p>
+                      <p>{item.plannedStartAt && item.plannedEndAt && formatRange(item.plannedStartAt, item.plannedEndAt)}</p>
                         {item.confirmed ? (
                           <Flag tone={item.confirmed.workingMinutes > 0 ? "good" : "bad"}>{label(item.confirmed.outcome)}</Flag>
                         ) : item.report ? (
@@ -355,9 +362,6 @@ function QueueList({ queue, empty }: { queue: string; empty: string }) {
                         ) : (
                           <Flag tone="info">Not recorded</Flag>
                         )}
-                      </div>
-                      <p>{item.shiftTitle}</p>
-                      <p>{item.plannedStartAt && item.plannedEndAt && formatRange(item.plannedStartAt, item.plannedEndAt)}</p>
                     </Link>
                   </li>
                 ))}
@@ -368,6 +372,30 @@ function QueueList({ queue, empty }: { queue: string; empty: string }) {
         );
       }}
     </Query>
+  );
+}
+
+/** The current month at a glance, from the performance report. */
+function MonthSummary() {
+  const report = useData<TeamPerformance>(`/api/performance?period=month&date=${today()}`);
+  return (
+    <Panel
+      actions={
+        <Link className="text-link" href="/performance">
+          Details by person
+        </Link>
+      }
+      title="This month"
+    >
+      <Query query={report}>
+        {(data) => (
+          <>
+            <p className="muted">{periodText(data.period)}</p>
+            <AttendanceCharts figures={teamFigures(data)} />
+          </>
+        )}
+      </Query>
+    </Panel>
   );
 }
 
@@ -390,9 +418,12 @@ export function AttendanceQueues() {
           ))}
         </div>
       </div>
-      <Panel title={current[1]}>
-        <QueueList empty={current[2]} key={queue} queue={queue} />
-      </Panel>
+      <div className="stack">
+        <Panel title={current[1]}>
+          <QueueList empty={current[2]} key={queue} queue={queue} />
+        </Panel>
+        <MonthSummary />
+      </div>
     </>
   );
 }

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { NavItem } from "@/components/app-header";
+import { Icon } from "@/components/ui/icons";
 
 /** Navigation links that mark the current section. */
 export function NavLinks({ items, className, label }: { items: NavItem[]; className: string; label: string }) {
@@ -12,7 +13,8 @@ export function NavLinks({ items, className, label }: { items: NavItem[]; classN
     <nav aria-label={label} className={className}>
       {items.map((item) => (
         <Link aria-current={current(item.href) ? "page" : undefined} href={item.href} key={item.href}>
-          {item.label}
+          <Icon name={item.icon} />
+          <span>{item.label}</span>
         </Link>
       ))}
     </nav>

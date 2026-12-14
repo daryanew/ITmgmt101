@@ -10,6 +10,7 @@ import { useAction, useData, usePages, type ActionState } from "@/components/ui/
 import { api } from "@/lib/client/api";
 import { UNAVAILABILITY_REASONS, addDays, formatRange, inputToIso, isoToInput, label, startOfDay, today } from "@/lib/client/format";
 import type { Unavailability } from "@/lib/client/types";
+import { TimeOffTimeline } from "./time-off-timeline";
 
 type Saved = { unavailability?: Unavailability; overlappingAssignmentIds?: string[] };
 const overlapNotice = (result: Saved) =>
@@ -117,6 +118,7 @@ export function TimeOffEditor({ userId }: { userId?: string }) {
               <EmptyState>No time off recorded.</EmptyState>
             ) : (
               <>
+                {!past && <TimeOffTimeline days={31} from={today()} names={Object.fromEntries(records.map((u) => [u.userId, "Next 31 days"]))} records={records} />}
                 <ul className="plain-list">
                   {records.map((u) => (
                     <li className="item" key={u.id}>
@@ -207,7 +209,11 @@ export function TeamAvailability() {
           return records.length === 0 ? (
             <EmptyState>No time off declared in this range.</EmptyState>
           ) : (
-            <>
+            <div className="stack">
+              <Panel title="Who is away">
+                <TimeOffTimeline days={days} from={from} names={names} records={records} />
+              </Panel>
+              <Panel title="Declared time off">
               <ul className="plain-list">
                 {records.map((u) => (
                   <li className="item" key={u.id}>
@@ -222,7 +228,8 @@ export function TeamAvailability() {
                 ))}
               </ul>
               <MorePages query={query} />
-            </>
+              </Panel>
+            </div>
           );
         }}
       </Query>

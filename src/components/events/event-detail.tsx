@@ -12,6 +12,7 @@ import { CancelEventDialog, LinkShiftDialog } from "./event-dialogs";
 import { EventForm } from "./event-form";
 import { EventHistoryPanel } from "./event-history";
 import { EventStatus } from "./event-status";
+import { StaffingProgress } from "./staffing-progress";
 
 const TIMING = { BEFORE: "Before the event", DURING: "During the event", AFTER: "After the event" } as const;
 const STEP: Record<string, string> = { CONFIRMED: "Confirm event", DRAFT: "Back to draft", IN_PROGRESS: "Start event", COMPLETED: "Complete event" };
@@ -127,7 +128,6 @@ function Loaded({ data }: { data: Data }) {
                   <StaffingBadges shift={shift} staffing={counts} />
                   {actions.manageShifts && shift.status === "PLANNED" && (
                     <button
-                      aria-label={`Remove ${shift.title} from the event`}
                       className="text-button"
                       onClick={() => {
                         action.clear();
@@ -136,7 +136,7 @@ function Loaded({ data }: { data: Data }) {
                       style={{ width: "fit-content" }}
                       type="button"
                     >
-                      Remove from the event
+                      Remove {shift.title} from the event
                     </button>
                   )}
                 </li>
@@ -146,6 +146,7 @@ function Loaded({ data }: { data: Data }) {
         </Panel>
 
         <Panel hint="Totals of the shifts that are not cancelled." title="Staffing">
+          <StaffingProgress staffing={staffing} />
           <Facts
             items={[
               ["Shifts", staffing.shifts],

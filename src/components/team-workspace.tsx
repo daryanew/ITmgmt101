@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Avatar } from "@/components/ui/avatar";
 import {
   assignmentStatuses,
   isAssignmentStatus,
@@ -66,11 +67,8 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const activeWorkers = workers.filter((worker) => worker.isActive);
-  const visibleAssignments = assignments.filter(
-    (assignment) =>
-      (!filterAssignee || assignment.assignee.id === filterAssignee) &&
-      (!filterStatus || assignment.status === filterStatus),
-  );
+  const forAssignee = assignments.filter((assignment) => !filterAssignee || assignment.assignee.id === filterAssignee);
+  const visibleAssignments = forAssignee.filter((assignment) => !filterStatus || assignment.status === filterStatus);
 
   const reload = useCallback(async () => {
     try {
@@ -248,74 +246,6 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
       {error && <p className="form-error workspace-error" role="alert">{error}</p>}
       {notice && <p className="notice workspace-error" role="status">{notice}</p>}
       <div className="workspace-grid">
-        <section className="workspace-panel" aria-labelledby="team-heading">
-          <div className="section-heading">
-            <div>
-              <p className="eyebrow">PEOPLE</p>
-              <h2 id="team-heading">Team members</h2>
-            </div>
-            <span className="count-label">{activeWorkers.length} active</span>
-          </div>
-          <p className="form-hint panel-hint">
-            Profiles, specializations and account status are managed in the{" "}
-            <Link href="/employees">employee directory</Link>.
-          </p>
-          {canRegister && (
-            <form className="workspace-form" onSubmit={addWorker}>
-              <h3>Add a team member</h3>
-              <label>
-                Display name
-                <input
-                  autoComplete="name"
-                  maxLength={DISPLAY_NAME_MAX}
-                  onChange={(event) => setDisplayName(event.target.value)}
-                  required
-                  value={displayName}
-                />
-              </label>
-              <label>
-                Numeric Telegram user ID
-                <input
-                  inputMode="numeric"
-                  onChange={(event) => setTelegramId(event.target.value)}
-                  pattern="[1-9][0-9]{0,19}"
-                  required
-                  value={telegramId}
-                />
-              </label>
-              <p className="form-hint">A numeric Telegram user ID is required; usernames are not unique.</p>
-              <button className="primary-button" disabled={saving} type="submit">
-                Add worker
-              </button>
-            </form>
-          )}
-          {loading ? (
-            <p className="empty-state">Loading team…</p>
-          ) : workers.length === 0 ? (
-            <p className="empty-state">No workers have been added yet.</p>
-          ) : (
-            <ul className="worker-list">
-              {workers.map((worker) => (
-                <li className="worker-row" key={worker.id}>
-                  <div>
-                    <Link className="worker-link" href={`/employees/${worker.id}`}>
-                      <strong>{worker.displayName}</strong>
-                    </Link>
-                    <span>{worker.isActive ? "Active" : "Inactive"}</span>
-                  </div>
-                  <button
-                    className="text-button"
-                    onClick={() => void changeWorkerStatus(worker)}
-                    type="button"
-                  >
-                    {worker.isActive ? "Deactivate" : "Reactivate"}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
         <section className="workspace-panel" aria-labelledby="assignments-heading">
           <div className="section-heading">
             <div>
@@ -328,6 +258,8 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
                 : `${visibleAssignments.length} of ${assignments.length}`}
             </span>
           </div>
+          <details className="new-task" open>
+            <summary>New assignment</summary>
           <form className="workspace-form" onSubmit={createAssignment}>
             <h3>Create an assignment</h3>
             <label>
@@ -375,6 +307,16 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
               Create assignment
             </button>
           </form>
+          </details>
+
+          <div aria-label="Assignments by status" className="task-tabs" role="group">
+            {(["", ...assignmentStatuses] as const).map((status) => (
+              <button aria-pressed={filterStatus === status} key={status || "all"} onClick={() => setFilterStatus(status)} type="button">
+                <strong>{loading ? "…" : forAssignee.filter((a) => !status || a.status === status).length}</strong>
+                {status ? statusLabels[status] : "All"}
+              </button>
+            ))}
+          </div>
 
           <div className="assignment-filters" role="group" aria-label="Filter assignments">
             <label className="status-control">
@@ -507,6 +449,77 @@ export function TeamWorkspace({ canRegister, initialAssignee, initialStatus }: T
                 </article>
               ))}
             </div>
+          )}
+        </section>
+
+        <section className="workspace-panel" aria-labelledby="team-heading">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">PEOPLE</p>
+              <h2 id="team-heading">Team members</h2>
+            </div>
+            <span className="count-label">{activeWorkers.length} active</span>
+          </div>
+          <p className="form-hint panel-hint">
+            Profiles, specializations and account status are managed in the{" "}
+            <Link href="/employees">employee directory</Link>.
+          </p>
+          {canRegister && (
+            <form className="workspace-form" onSubmit={addWorker}>
+              <h3>Add a team member</h3>
+              <label>
+                Display name
+                <input
+                  autoComplete="name"
+                  maxLength={DISPLAY_NAME_MAX}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                  required
+                  value={displayName}
+                />
+              </label>
+              <label>
+                Numeric Telegram user ID
+                <input
+                  inputMode="numeric"
+                  onChange={(event) => setTelegramId(event.target.value)}
+                  pattern="[1-9][0-9]{0,19}"
+                  required
+                  value={telegramId}
+                />
+              </label>
+              <p className="form-hint">A numeric Telegram user ID is required; usernames are not unique.</p>
+              <button className="primary-button" disabled={saving} type="submit">
+                Add worker
+              </button>
+            </form>
+          )}
+          {loading ? (
+            <p className="empty-state">Loading team…</p>
+          ) : workers.length === 0 ? (
+            <p className="empty-state">No workers have been added yet.</p>
+          ) : (
+            <ul className="worker-list">
+              {workers.map((worker) => (
+                <li className="worker-row" key={worker.id}>
+                  <div className="person">
+                    <Avatar name={worker.displayName} />
+                    <span>
+                      <Link className="worker-link" href={`/employees/${worker.id}`}>
+                        <strong>{worker.displayName}</strong>
+                      </Link>
+                      <span>{worker.isActive ? "Active" : "Inactive"}</span>
+                    </span>
+                  </div>
+                  <button
+                    className="text-button"
+                    onClick={() => void changeWorkerStatus(worker)}
+                    type="button"
+                  >
+                    {worker.isActive ? "Deactivate" : "Reactivate"}
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
         </section>
       </div>

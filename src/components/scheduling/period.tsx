@@ -12,7 +12,7 @@ export function usePeriod() {
   const [date, setDate] = useState(today());
   const picker = (
     <div className="toolbar">
-      <div className="row">
+      <div className="row control-row">
         <div aria-label="Period" className="segmented" role="group">
           {["day", "week", "month"].map((name) => (
             <button aria-pressed={period === name} key={name} onClick={() => setPeriod(name)} type="button">

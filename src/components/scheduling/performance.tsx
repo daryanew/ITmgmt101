@@ -9,6 +9,7 @@ import { useData } from "@/components/ui/data";
 import { formatDuration, label } from "@/lib/client/format";
 import type { OwnPerformance, TeamPerformance } from "@/lib/client/types";
 import { periodText, usePeriod } from "./period";
+import { AttendanceCharts, teamFigures } from "./attendance-summary";
 
 type Indicators = OwnPerformance["indicators"];
 
@@ -92,11 +93,16 @@ export function TeamPerformanceView() {
         {(data) => (
           <div className="stack">
             <p className="muted">{periodText(data.period)}</p>
+            {data.employees.length > 0 && (
+              <Panel hint="Counts of the whole team." title="Team summary">
+                <AttendanceCharts figures={teamFigures(data)} />
+              </Panel>
+            )}
             <Panel title="Team members">
               {data.employees.length === 0 ? (
                 <EmptyState>No team members.</EmptyState>
               ) : (
-                <ul className="plain-list">
+                <ul className="member-grid">
                   {data.employees.map(({ employee, indicators: f }) => (
                     <li className="item" key={employee.id}>
                       <h3>

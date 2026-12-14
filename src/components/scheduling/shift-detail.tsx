@@ -204,7 +204,7 @@ function CoverageTable({ coverage, rows, shift }: { coverage: Coverage; rows: Sh
       {requirements.length === 0 ? (
         <p className="muted">No specialization requirements.</p>
       ) : (
-        <div className="table-scroll">
+        <div aria-label="Requirements by duty" className="table-scroll" role="region" tabIndex={0}>
           <table className="data-table">
             <thead>
               <tr>

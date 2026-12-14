@@ -124,7 +124,7 @@ export function ProgressPill({ status }: { status: string }) {
   return <span className={`status-pill status-${status.toLowerCase()}`}>{PROGRESS[status] ?? label(status)}</span>;
 }
 
-export function Flag({ tone = "warn", children }: { tone?: "warn" | "bad" | "good" | "info"; children: ReactNode }) {
+export function Flag({ tone = "warn", children }: { tone?: "warn" | "bad" | "good" | "info" | "idle"; children: ReactNode }) {
   return <span className={`flag flag-${tone}`}>{children}</span>;
 }
 

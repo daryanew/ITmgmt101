@@ -6,6 +6,7 @@
 import Link from "next/link";
 import { EmptyState, Facts, Flag, PageTitle, Panel, Query } from "@/components/ui";
 import { useData } from "@/components/ui/data";
+import { Breakdown, ChartArea, Legend, StackedBar } from "@/components/ui/charts";
 import { formatDuration, hours, label } from "@/lib/client/format";
 import type { OwnPerformance, TeamPerformance, TeamWorkload, Workload } from "@/lib/client/types";
 import { periodText, usePeriod } from "./period";
@@ -57,6 +58,48 @@ export function WorkloadFigures({ data }: { data: Omit<Workload, "period"> }) {
   );
 }
 
+const CONFIRMED = "#2f6b3a";
+const AWAITING = "#7fb046";
+
+/** Planned hours of everyone on one scale, in the order received, with the team median. */
+function LoadChart({ data }: { data: TeamWorkload }) {
+  const top = Math.max(1, data.medianAssignedMs, ...data.employees.map((e) => e.assignedMs));
+  const median = (data.medianAssignedMs / top) * 100;
+  return (
+    <ChartArea>
+      <Legend
+        items={[
+          { key: "confirmed", name: "Confirmed", color: CONFIRMED },
+          { key: "awaiting", name: "Awaiting answer", color: AWAITING },
+        ]}
+      />
+      <p className="legend">
+        <span aria-hidden="true" className="median-key" />
+        Team median: {hours(data.medianAssignedMs)} h assigned
+      </p>
+      <ul aria-label="Planned hours by person" className="load-chart">
+        {data.employees.map((e) => (
+          <li key={e.employee.id}>
+            <span>{e.employee.displayName}</span>
+            <span className="load-plot">
+              <StackedBar
+                label={e.employee.displayName}
+                max={top}
+                segments={[
+                  { key: "confirmed", name: "Confirmed", value: e.confirmedMs, text: formatDuration(e.confirmedMs), color: CONFIRMED },
+                  { key: "awaiting", name: "Awaiting answer", value: Math.max(0, e.assignedMs - e.confirmedMs), text: formatDuration(e.tentativeMs), color: AWAITING },
+                ]}
+              />
+              {median > 0 && <span aria-hidden="true" className="load-median" style={{ left: `${median}%` }} />}
+            </span>
+            <span className="load-value">{formatDuration(e.assignedMs)}</span>
+          </li>
+        ))}
+      </ul>
+    </ChartArea>
+  );
+}
+
 /** Planned and actual of the same recorded assignments only. */
 function ActualLine({ figures }: { figures: TeamPerformance["employees"][number]["indicators"] | undefined }) {
   if (!figures) return null;
@@ -80,17 +123,21 @@ export function TeamWorkloadView() {
       {picker}
       <Query query={report}>
         {(data) => {
-          const top = Math.max(1, ...data.employees.map((e) => e.assignedMs));
           return (
             <div className="stack">
               <p className="muted">
                 {periodText(data.period)} · {data.teamSize} people · median {hours(data.medianAssignedMs)} h assigned, {hours(data.medianConfirmedMs)} h confirmed. Lowest first.
               </p>
+              {data.employees.length > 0 && (
+                <Panel hint="Hover or tap a bar for its figures." title="Planned time by person">
+                  <LoadChart data={data} />
+                </Panel>
+              )}
               <Panel title="Team members">
                 {data.employees.length === 0 ? (
                   <EmptyState>No team members.</EmptyState>
                 ) : (
-                  <ul className="plain-list">
+                  <ul className="member-grid">
                     {data.employees.map((e) => (
                       <li className="item" key={e.employee.id}>
                         <div className="row spread">
@@ -101,10 +148,6 @@ export function TeamWorkloadView() {
                           <span>
                             <strong>{formatDuration(e.assignedMs)}</strong> <span className="muted">({e.assignedRank.differenceFromMedianMs >= 0 ? "+" : "−"}{hours(Math.abs(e.assignedRank.differenceFromMedianMs))} h from median)</span>
                           </span>
-                        </div>
-                        <div aria-hidden="true" className="bar">
-                          <span style={{ width: `${(e.confirmedMs / top) * 100}%` }} />
-                          <span style={{ width: `${(Math.max(0, e.assignedMs - e.confirmedMs) / top) * 100}%` }} />
                         </div>
                         <span className="row">
                           <span className="muted">
@@ -148,6 +191,14 @@ export function OwnWorkloadView() {
         <Query query={report}>
           {(data) => (
             <Panel title={periodText(data.period)}>
+              <Breakdown
+                empty="No planned time in this period."
+                segments={[
+                  { key: "confirmed", name: "Confirmed", value: data.confirmedMs, text: formatDuration(data.confirmedMs), color: CONFIRMED },
+                  { key: "awaiting", name: "Awaiting answer", value: data.tentativeMs, text: formatDuration(data.tentativeMs), color: AWAITING },
+                ]}
+                title="Planned time by answer"
+              />
               <WorkloadFigures data={data} />
             </Panel>
           )}
