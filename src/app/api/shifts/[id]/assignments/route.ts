@@ -1,3 +1,4 @@
+
 import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth/authorize";
 import { rejectCrossOriginRequest } from "@/lib/employees/service";
@@ -5,6 +6,7 @@ import { createScheduledAssignments } from "@/lib/scheduling/assignment-service"
 import { parseScheduledCreate } from "@/lib/scheduling/assignment-validation";
 import { readJsonBody, schedulingErrorResponse } from "@/lib/scheduling/http";
 import { listShiftAssignments } from "@/lib/scheduling/view-service";
+import { notifyScheduledAssignmentsCreated } from "@/lib/telegram/scheduled-notifications";
 
 export const dynamic = "force-dynamic";
 
@@ -32,7 +34,13 @@ export async function POST(request: Request, context: RouteContext) {
     const actor = await requirePermission("assignments.manage");
     const { id } = await context.params;
     const input = parseScheduledCreate(await readJsonBody(request));
-    return NextResponse.json(await createScheduledAssignments(actor, id, input), { status: 201 });
+    const result = await createScheduledAssignments(actor, id, input);
+
+    await notifyScheduledAssignmentsCreated(
+      result.assignments.map((assignment) => assignment.id),
+    );
+
+    return NextResponse.json(result, { status: 201 });
   } catch (error) {
     const response = schedulingErrorResponse(error);
     if (response) return response;

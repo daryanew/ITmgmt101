@@ -1,8 +1,5 @@
-
-import { prisma } from "@/lib/prisma";
+﻿import { prisma } from "@/lib/prisma";
 import { sendTelegramMessage } from "@/lib/telegram/bot";
-import { createAssignmentCallbackData } from "@/lib/telegram/callbacks";
-import { TELEGRAM_RESPONSES_ENABLED } from "@/lib/telegram/availability";
 
 type NewAssignment = {
   id: string;
@@ -18,16 +15,17 @@ const tashkentDateFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Asia/Tashkent",
 });
 
+type NotificationFailureCode =
+  | "TELEGRAM_DELIVERY_FAILED"
+  | "TELEGRAM_RECIPIENT_UNAVAILABLE"
+  | "TELEGRAM_NOTIFICATION_INTERNAL";
+
 async function recordNotificationFailure(
   assignmentId: string,
   notificationType: string,
-  error: unknown,
+  _error: unknown,
+  failureCode: NotificationFailureCode = "TELEGRAM_DELIVERY_FAILED",
 ): Promise<void> {
-  const errorMessage =
-    error instanceof Error
-      ? error.message
-      : "Unknown Telegram delivery error";
-
   try {
     await prisma.auditEvent.create({
       data: {
@@ -36,21 +34,19 @@ async function recordNotificationFailure(
         entityId: assignmentId,
         metadata: {
           notificationType,
-          error: errorMessage.slice(0, 1000),
+          failureCode,
           occurredAt: new Date().toISOString(),
         },
       },
     });
-  } catch (auditError) {
+  } catch {
     console.error(
-      "Could not record Telegram notification failure in the audit log:",
-      auditError,
+      `Could not record Telegram notification failure for assignment ${assignmentId}.`,
     );
   }
 
   console.error(
-    `Telegram ${notificationType} notification failed for assignment ${assignmentId}:`,
-    error,
+    `Telegram ${notificationType} notification failed for assignment ${assignmentId} (${failureCode}).`,
   );
 }
 
@@ -78,31 +74,9 @@ async function sendAssignmentInvitation(
     );
   }
 
-  if (TELEGRAM_RESPONSES_ENABLED) {
-    lines.push("", "Please accept or decline this assignment:");
-  }
-
   try {
-    await sendTelegramMessage(telegramId, lines.join("\n"), !TELEGRAM_RESPONSES_ENABLED ? undefined : {
-      inline_keyboard: [
-        [
-          {
-            text: "✅ Accept",
-            callback_data: createAssignmentCallbackData(
-              assignment.id,
-              "ACCEPTED",
-            ),
-          },
-          {
-            text: "❌ Decline",
-            callback_data: createAssignmentCallbackData(
-              assignment.id,
-              "DECLINED",
-            ),
-          },
-        ],
-      ],
-    });
+    // Simple tasks are notification-only. They do not use response buttons.
+    await sendTelegramMessage(telegramId, lines.join("\n"));
   } catch (error) {
     await recordNotificationFailure(
       assignment.id,
@@ -115,12 +89,9 @@ async function sendAssignmentInvitation(
 export async function notifyAssignmentCreated(
   assignment: NewAssignment,
 ): Promise<void> {
-  if (
-    !process.env.TELEGRAM_BOT_TOKEN ||
-    !process.env.TELEGRAM_CALLBACK_SECRET
-  ) {
+  if (!process.env.TELEGRAM_BOT_TOKEN) {
     console.warn(
-      "Telegram notification skipped: bot credentials are not configured.",
+      "Telegram notification skipped: bot token is not configured.",
     );
     return;
   }
@@ -136,7 +107,13 @@ export async function notifyAssignmentCreated(
     });
 
     if (!employee || !employee.isActive) {
-      throw new Error("Assigned employee was not found or is inactive.");
+      await recordNotificationFailure(
+        assignment.id,
+        "ASSIGNMENT_CREATED",
+        null,
+        "TELEGRAM_RECIPIENT_UNAVAILABLE",
+      );
+      return;
     }
 
     await sendAssignmentInvitation(
@@ -150,6 +127,7 @@ export async function notifyAssignmentCreated(
       assignment.id,
       "ASSIGNMENT_CREATED",
       error,
+      "TELEGRAM_NOTIFICATION_INTERNAL",
     );
   }
 }
@@ -158,12 +136,9 @@ export async function notifyAssignmentChanged(
   assignment: NewAssignment,
   previousAssigneeId: string,
 ): Promise<void> {
-  if (
-    !process.env.TELEGRAM_BOT_TOKEN ||
-    !process.env.TELEGRAM_CALLBACK_SECRET
-  ) {
+  if (!process.env.TELEGRAM_BOT_TOKEN) {
     console.warn(
-      "Telegram edit notification skipped: bot credentials are not configured.",
+      "Telegram edit notification skipped: bot token is not configured.",
     );
     return;
   }
@@ -181,23 +156,15 @@ export async function notifyAssignmentChanged(
       });
 
       if (previousEmployee?.isActive) {
-        try {
-          await sendTelegramMessage(
-            previousEmployee.telegramId,
-            [
-              "ℹ️ Assignment reassigned",
-              "",
-              `Task: ${assignment.title}`,
-              "This assignment has been reassigned to another team member.",
-            ].join("\n"),
-          );
-        } catch (error) {
-          await recordNotificationFailure(
-            assignment.id,
-            "ASSIGNMENT_REASSIGNED_OLD_ASSIGNEE",
-            error,
-          );
-        }
+        await sendTelegramMessage(
+          previousEmployee.telegramId,
+          [
+            "ℹ️ Assignment reassigned",
+            "",
+            `Task: ${assignment.title}`,
+            "This assignment has been reassigned to another team member.",
+          ].join("\n"),
+        );
       }
     } catch (error) {
       await recordNotificationFailure(
@@ -218,7 +185,13 @@ export async function notifyAssignmentChanged(
       });
 
       if (!newEmployee || !newEmployee.isActive) {
-        throw new Error("New assigned employee was not found or is inactive.");
+        await recordNotificationFailure(
+          assignment.id,
+          "ASSIGNMENT_REASSIGNED_NEW_ASSIGNEE",
+          null,
+          "TELEGRAM_RECIPIENT_UNAVAILABLE",
+        );
+        return;
       }
 
       await sendAssignmentInvitation(
@@ -232,6 +205,7 @@ export async function notifyAssignmentChanged(
         assignment.id,
         "ASSIGNMENT_REASSIGNED_NEW_ASSIGNEE",
         error,
+        "TELEGRAM_NOTIFICATION_INTERNAL",
       );
     }
 
@@ -248,7 +222,13 @@ export async function notifyAssignmentChanged(
     });
 
     if (!employee || !employee.isActive) {
-      throw new Error("Assigned employee was not found or is inactive.");
+      await recordNotificationFailure(
+        assignment.id,
+        "ASSIGNMENT_DETAILS_CHANGED",
+        null,
+        "TELEGRAM_RECIPIENT_UNAVAILABLE",
+      );
+      return;
     }
 
     const lines = [
@@ -275,6 +255,7 @@ export async function notifyAssignmentChanged(
       assignment.id,
       "ASSIGNMENT_DETAILS_CHANGED",
       error,
+      "TELEGRAM_NOTIFICATION_INTERNAL",
     );
   }
 }
@@ -305,7 +286,13 @@ export async function notifyAssignmentStatusChanged(
     });
 
     if (!assignment || !assignment.assignee.isActive) {
-      throw new Error("Assignment or active assignee was not found.");
+      await recordNotificationFailure(
+        assignmentId,
+        "ASSIGNMENT_STATUS_CHANGED",
+        null,
+        "TELEGRAM_RECIPIENT_UNAVAILABLE",
+      );
+      return;
     }
 
     await sendTelegramMessage(
@@ -322,6 +309,7 @@ export async function notifyAssignmentStatusChanged(
       assignmentId,
       "ASSIGNMENT_STATUS_CHANGED",
       error,
+      "TELEGRAM_NOTIFICATION_INTERNAL",
     );
   }
 }

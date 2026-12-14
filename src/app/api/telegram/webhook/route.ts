@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { prisma } from "@/lib/prisma";
+import { listOwnSchedule } from "@/lib/scheduling/assignment-service";
 
 import { respondToAssignment } from "@/lib/telegram/pending-responses";
 import {
@@ -16,6 +17,8 @@ import {
 
 import { buildDeclineReasonKeyboard } from "@/lib/telegram/decline-keyboard";
 import { getDeclineReasonLabel } from "@/lib/telegram/decline-reasons";
+import { loadAssignmentSnapshot } from "@/lib/telegram/load-assignment-snapshot";
+import { fingerprintAssignmentSnapshot } from "@/lib/telegram/assignment-snapshot";
 
 import {
   answerTelegramCallback,
@@ -27,7 +30,7 @@ export const dynamic = "force-dynamic";
 
 type TelegramMessage = {
   text?: string;
-  chat: { id: number };
+  chat: { id: number; type: string };
   from?: { id: number };
 };
 
@@ -35,6 +38,7 @@ type TelegramCallbackQuery = {
   id: string;
   data?: string;
   from: { id: number };
+  message?: TelegramMessage;
 };
 
 type TelegramUpdate = {
@@ -90,11 +94,10 @@ async function handleSchedule(message: TelegramMessage) {
     return;
   }
 
+  // Keep the existing simple-task workflow unchanged.
   const assignments = await prisma.assignment.findMany({
     where: {
       assigneeId: employee.id,
-      // Simple tasks only. Shift assignments need their times, places and
-      // cancellation state, which this message does not show yet.
       shiftId: null,
       status: { in: ["TODO", "IN_PROGRESS"] },
     },
@@ -108,20 +111,11 @@ async function handleSchedule(message: TelegramMessage) {
     take: 50,
   });
 
-  if (assignments.length === 0) {
-    await sendTelegramMessage(
-      chatId,
-      "You don't have any open tasks right now. Shifts are shown in the IOSIS app.",
-    );
-    return;
-  }
-
-  assignments.sort((a, b) => {
-    if (!a.dueAt && !b.dueAt) return 0;
-    if (!a.dueAt) return 1;
-    if (!b.dueAt) return -1;
-    return a.dueAt.getTime() - b.dueAt.getTime();
-  });
+  // Read scheduled shifts using the existing employee-facing scheduling service.
+  const schedule = await listOwnSchedule(
+    { id: employee.id, role: employee.role },
+    { from: new Date(), to: null, cursor: null },
+  );
 
   const formatter = new Intl.DateTimeFormat("en-GB", {
     dateStyle: "medium",
@@ -132,31 +126,100 @@ async function handleSchedule(message: TelegramMessage) {
   const lines = [
     `📅 ${employee.displayName}'s IOSIS schedule`,
     "",
-    `You have ${assignments.length} active task(s). Shifts are shown in the IOSIS app.`,
-    "",
   ];
 
-  for (const [index, assignment] of assignments.slice(0, 10).entries()) {
-    lines.push(
-      `${index + 1}. ${assignment.title}`,
-      `Progress: ${assignment.status.replace("_", " ")}`,
-    );
+  if (assignments.length > 0) {
+    lines.push(`📋 SIMPLE TASKS (${assignments.length})`, "");
 
-    if (assignment.dueAt) {
-      lines.push(`Due: ${formatter.format(assignment.dueAt)} (Tashkent time)`);
-    } else {
-      lines.push("Due: No deadline set");
+    assignments.sort((a, b) => {
+      if (!a.dueAt && !b.dueAt) return 0;
+      if (!a.dueAt) return 1;
+      if (!b.dueAt) return -1;
+      return a.dueAt.getTime() - b.dueAt.getTime();
+    });
+
+    for (const [index, assignment] of assignments.slice(0, 10).entries()) {
+      lines.push(
+        `${index + 1}. ${assignment.title}`,
+        `Progress: ${assignment.status.replace("_", " ")}`,
+      );
+
+      if (assignment.dueAt) {
+        lines.push(`Due: ${formatter.format(assignment.dueAt)} (Tashkent time)`);
+      } else {
+        lines.push("Due: No deadline set");
+      }
+
+      if (assignment.description) {
+        lines.push(`Description: ${assignment.description}`);
+      }
+
+      lines.push("");
     }
 
-    if (assignment.description) {
-      lines.push(`Description: ${assignment.description}`);
+    if (assignments.length > 10) {
+      lines.push(`Showing 10 of ${assignments.length} simple tasks.`, "");
     }
-
-    lines.push("");
   }
 
-  if (assignments.length > 10) {
-    lines.push(`Showing 10 of ${assignments.length} assignments.`);
+  const scheduledAssignments = schedule.assignments;
+
+  if (scheduledAssignments.length > 0) {
+    lines.push(`🗓️ SCHEDULED SHIFTS (${scheduledAssignments.length})`, "");
+
+    for (const [index, assignment] of scheduledAssignments.slice(0, 10).entries()) {
+      const shift = assignment.shift;
+
+      if (!shift) continue;
+
+      lines.push(
+        `${index + 1}. ${shift.title}`,
+        `Location: ${shift.locationLabel || "Not specified"}`,
+      );
+
+      if (assignment.plannedStartAt && assignment.plannedEndAt) {
+        lines.push(
+          `Your assigned time: ${formatter.format(new Date(assignment.plannedStartAt))} – ${formatter.format(new Date(assignment.plannedEndAt))}`,
+        );
+      }
+
+      if (shift.startsAt && shift.endsAt) {
+  lines.push(
+    `Shift period: ${formatter.format(new Date(shift.startsAt))} – ${formatter.format(new Date(shift.endsAt))}`,
+  );
+}
+
+lines.push(
+  `Assignment status: ${assignment.status.replace(/_/g, " ")}`,
+  `Response: ${assignment.responseStatus.replace(/_/g, " ")}`,
+  `Duty: ${assignment.dutySpecialization || "Not specified"}`,
+  `Team Lead: ${assignment.isTeamLead ? "Yes" : "No"}`,
+  `Travel before: ${assignment.travelBeforeMinutes} min`,
+  `Travel after: ${assignment.travelAfterMinutes} min`,
+);
+
+      if (assignment.cancelReason) {
+        lines.push(`Cancellation reason: ${assignment.cancelReason}`);
+      }
+
+      lines.push("");
+    }
+
+    if (scheduledAssignments.length > 10) {
+      lines.push(
+        `Showing 10 of ${scheduledAssignments.length} scheduled shifts on this page.`,
+        "Additional shifts may be available in IOSIS.",
+        "",
+      );
+    }
+
+    if (schedule.nextCursor) {
+      lines.push("There are additional schedule pages available in IOSIS.", "");
+    }
+  }
+
+  if (assignments.length === 0 && scheduledAssignments.length === 0) {
+    lines.push("You don't have any upcoming tasks or scheduled shifts right now.");
   }
 
   await sendTelegramMessage(chatId, lines.join("\n"));
@@ -244,7 +307,22 @@ async function handleAssignmentCallback(
     return;
   }
 
-  if (verified.decision === "DECLINED") {
+    if (verified.decision === "DECLINED") {
+    const snapshot = await loadAssignmentSnapshot(verified.assignmentId);
+
+    if (
+      !snapshot ||
+      snapshot.assigneeId !== employee.id ||
+      snapshot.assignmentVersion !== verified.assignmentVersion ||
+      fingerprintAssignmentSnapshot(snapshot) !== verified.fingerprint
+    ) {
+      await answerTelegramCallback(
+        callback.id,
+        "This assignment has changed. Please check the latest notification.",
+      );
+      return;
+    }
+
     await answerTelegramCallback(
       callback.id,
       "Please select a reason for declining.",
@@ -253,7 +331,22 @@ async function handleAssignmentCallback(
     await sendTelegramMessage(
       String(callback.from.id),
       "Why are you declining this assignment?",
-      buildDeclineReasonKeyboard(verified.assignmentId),
+      buildDeclineReasonKeyboard(snapshot),
+    );
+    return;
+  }
+
+  const snapshot = await loadAssignmentSnapshot(verified.assignmentId);
+
+  if (
+    !snapshot ||
+    snapshot.assigneeId !== employee.id ||
+    snapshot.assignmentVersion !== verified.assignmentVersion ||
+    fingerprintAssignmentSnapshot(snapshot) !== verified.fingerprint
+  ) {
+    await answerTelegramCallback(
+      callback.id,
+      "This assignment has changed. Please check the latest notification.",
     );
     return;
   }
@@ -262,7 +355,11 @@ async function handleAssignmentCallback(
     await respondToAssignment(
       { id: employee.id, role: employee.role },
       verified.assignmentId,
-      { response: "ACCEPTED" },
+      {
+        response: "ACCEPTED",
+        expectedVersion: verified.assignmentVersion,
+      },
+      { telegramSnapshot: snapshot },
     );
 
     await answerTelegramCallback(
@@ -312,6 +409,21 @@ async function handleDeclineReasonCallback(
     return;
   }
 
+  const snapshot = await loadAssignmentSnapshot(verified.assignmentId);
+
+  if (
+    !snapshot ||
+    snapshot.assigneeId !== employee.id ||
+    snapshot.assignmentVersion !== verified.assignmentVersion ||
+    fingerprintAssignmentSnapshot(snapshot) !== verified.fingerprint
+  ) {
+    await answerTelegramCallback(
+      callback.id,
+      "This assignment has changed. Please check the latest notification.",
+    );
+    return;
+  }
+
   if (verified.reasonCode === "OTHER") {
     await answerTelegramCallback(
       callback.id,
@@ -320,7 +432,7 @@ async function handleDeclineReasonCallback(
 
     await sendTelegramMessage(
       String(callback.from.id),
-      `Please send your explanation using this format:\n\n/declinecomment ${verified.assignmentId} Your explanation\n\nMaximum 500 characters.`,
+      `Please send your explanation using this format:\n\n/declinecomment ${callback.data} Your explanation\n\nMaximum 500 characters.`,
     );
     return;
   }
@@ -331,8 +443,10 @@ async function handleDeclineReasonCallback(
       verified.assignmentId,
       {
         response: "DECLINED",
+        expectedVersion: verified.assignmentVersion,
         reasonCode: verified.reasonCode,
       },
+      { telegramSnapshot: snapshot },
     );
 
     await answerTelegramCallback(callback.id, "Decline recorded.");
@@ -364,17 +478,27 @@ async function handleDeclineComment(
   if (!match) {
     await sendTelegramMessage(
       String(message.chat.id),
-      "Please include the assignment ID and your explanation.",
+      "Please include the signed decline token and your explanation.",
     );
     return;
   }
 
-  const [, assignmentId, comment] = match;
+  const [, token, comment] = match;
 
   if (!comment.trim() || comment.trim().length > 500) {
     await sendTelegramMessage(
       String(message.chat.id),
       "Your explanation must contain 1–500 characters.",
+    );
+    return;
+  }
+
+  const verified = verifyDeclineReasonCallbackData(token);
+
+  if (!verified || verified.reasonCode !== "OTHER") {
+    await sendTelegramMessage(
+      String(message.chat.id),
+      "This decline request is invalid or has expired. Please use the latest assignment notification.",
     );
     return;
   }
@@ -389,15 +513,32 @@ async function handleDeclineComment(
     return;
   }
 
+  const snapshot = await loadAssignmentSnapshot(verified.assignmentId);
+
+  if (
+    !snapshot ||
+    snapshot.assigneeId !== employee.id ||
+    snapshot.assignmentVersion !== verified.assignmentVersion ||
+    fingerprintAssignmentSnapshot(snapshot) !== verified.fingerprint
+  ) {
+    await sendTelegramMessage(
+      String(message.chat.id),
+      "This assignment has changed. Please check the latest notification.",
+    );
+    return;
+  }
+
   try {
     await respondToAssignment(
       { id: employee.id, role: employee.role },
-      assignmentId,
+      verified.assignmentId,
       {
         response: "DECLINED",
+        expectedVersion: verified.assignmentVersion,
         reasonCode: "OTHER",
         comment: comment.trim(),
       },
+      { telegramSnapshot: snapshot },
     );
 
     await sendTelegramMessage(
@@ -463,25 +604,34 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    if (update.message) {
+    if (update.message && update.message.chat.type === "private") {
       await handleMessage(update.message);
     }
 
     if (update.callback_query) {
-      const data = update.callback_query.data ?? "";
+      const callback = update.callback_query;
 
-      if (!TELEGRAM_RESPONSES_ENABLED && (data.startsWith("a:") || data.startsWith("r:"))) {
-        // Buttons already sent to people must not change anything.
-        await answerTelegramCallback(update.callback_query.id, TELEGRAM_RESPONSES_DISABLED_MESSAGE);
-      } else if (data.startsWith("a:")) {
-        await handleAssignmentCallback(update.callback_query);
-      } else if (data.startsWith("r:")) {
-        await handleDeclineReasonCallback(update.callback_query);
-      } else {
+      if (callback.message?.chat.type !== "private") {
         await answerTelegramCallback(
-          update.callback_query.id,
-          "Unknown button.",
+          callback.id,
+          "Please use the bot in a private chat.",
         );
+      } else {
+        const data = callback.data ?? "";
+
+        if (!TELEGRAM_RESPONSES_ENABLED && (data.startsWith("a:") || data.startsWith("r:"))) {
+          // Buttons already sent to people must not change anything.
+          await answerTelegramCallback(callback.id, TELEGRAM_RESPONSES_DISABLED_MESSAGE);
+        } else if (data.startsWith("a:")) {
+          await handleAssignmentCallback(callback);
+        } else if (data.startsWith("r:")) {
+          await handleDeclineReasonCallback(callback);
+        } else {
+          await answerTelegramCallback(
+            callback.id,
+            "Unknown button.",
+          );
+        }
       }
     }
 

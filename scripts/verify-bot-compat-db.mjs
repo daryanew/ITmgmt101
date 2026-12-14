@@ -107,7 +107,7 @@ await runDbSuite({ tag: "bot", title: "bot compatibility" }, async (h) => {
       check("/declinecomment is answered as unavailable", comment.status === 200 && /temporarily unavailable/.test(comment.text), `${comment.status}`);
       check("no webhook call changed an assignment", (await state()) === before);
       const schedule = await command("/schedule");
-      check("/schedule lists simple tasks only", schedule.status === 200 && schedule.text.includes(edit.title) && !schedule.text.includes(scheduled.title + "\n"), `${schedule.status}`);
+      check("/schedule lists simple tasks and scheduled shifts", schedule.status === 200 && schedule.text.includes(edit.title) && schedule.text.includes(shift.title), `${schedule.status}`);
       const help = await command("/help");
       check("/help no longer offers /declinecomment", help.status === 200 && !help.text.includes("/declinecomment"), `${help.status}`);
     } finally {

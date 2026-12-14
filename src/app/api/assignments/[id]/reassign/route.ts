@@ -4,6 +4,7 @@ import { rejectCrossOriginRequest } from "@/lib/employees/service";
 import { reassignAssignment } from "@/lib/scheduling/assignment-service";
 import { parseReassign } from "@/lib/scheduling/assignment-validation";
 import { readJsonBody, schedulingErrorResponse } from "@/lib/scheduling/http";
+import { notifyScheduledAssignmentReassigned } from "@/lib/telegram/scheduled-notifications";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +19,15 @@ export async function POST(request: Request, context: RouteContext) {
     const actor = await requirePermission("assignments.manage");
     const { id } = await context.params;
     const input = parseReassign(await readJsonBody(request));
-    return NextResponse.json(await reassignAssignment(actor, id, input), { status: 201 });
+    const result = await reassignAssignment(actor, id, input);
+
+await notifyScheduledAssignmentReassigned(
+  result.replaced.id,
+  result.assignment.id,
+  result.replaced.status === "CANCELLED",
+);
+
+return NextResponse.json(result, { status: 201 });
   } catch (error) {
     const response = schedulingErrorResponse(error);
     if (response) return response;
