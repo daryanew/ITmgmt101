@@ -94,10 +94,14 @@ p.form-error { padding: 10px 12px; border: 1px solid #ecc4bb; border-left: 4px s
 .segmented button { min-height: 40px; }
 .segmented button[aria-pressed="true"] { background: var(--brand); color: #fff; }
 
-/* Labelled fields beside buttons: one height, lined up along the bottom edge. */
-.control-row { --control-height: 40px; align-items: flex-end; }
-.control-row .field input, .control-row .field select, .control-row > .button-secondary, .control-row .segmented { height: var(--control-height); min-height: var(--control-height); }
-.control-row .segmented button { min-height: 0; }
+/* Filter bars, and any row that puts a labelled field beside a button: one height, lined up along the bottom edge. */
+:root { --control-height: 40px; }
+.control-row, .toolbar .row, .row:has(> .field) { align-items: flex-end; }
+:is(.control-row, .toolbar, .row:has(> .field), .directory-filters) .field :is(input, select),
+:is(.control-row, .toolbar .row, .row:has(> .field)) > :is(.button-primary, .button-secondary),
+:is(.control-row, .toolbar) .segmented,
+.directory-filters .filter-actions > * { height: var(--control-height); min-height: var(--control-height); }
+:is(.control-row, .toolbar) .segmented button { min-height: 0; }
 
 /* ---- surfaces ---- */
 
@@ -353,7 +357,6 @@ a.item:hover, .item-link:hover { border-color: #93a496; box-shadow: var(--shadow
   .queue-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .queue-row > .flag { justify-self: start; }
   .segmented button { padding: 0 10px; }
-  .control-row { --control-height: 44px; }
   .toolbar .row { gap: 6px; }
   .toolbar .row > .button-secondary { min-width: 40px; padding: 9px 11px; }
 
@@ -390,3 +393,32 @@ a.item:hover, .item-link:hover { border-color: #93a496; box-shadow: var(--shadow
 }
 
 .title-line > h1, .title-line > h2 { margin: 0; }
+
+/* ---- alignment ---- */
+
+/* Stacked sections space their children with the gap alone. */
+.stack > p { margin: 0; }
+
+/* Table cells share one centre line, so badges sit level with the numbers beside them. */
+.data-table th, .data-table td { vertical-align: middle; line-height: 1.5; }
+.data-table thead th { white-space: nowrap; }
+.data-table td .flag { white-space: nowrap; }
+
+/* Key figures: every title takes two lines' room, so values and descriptions line up across tiles. */
+.kpi-title { align-items: flex-start; min-height: 2.8em; line-height: 1.4; }
+.kpi-value { min-height: 36px; align-content: end; }
+
+/* Event cards: the staffing block keeps room for its "awaiting" line, so the bars line up. */
+.event-card .staffing { grid-template-columns: minmax(0, 1fr); align-content: start; min-height: 62px; line-height: 1.5; }
+
+@media (min-width: 761px) {
+  .card-grid { grid-auto-rows: 1fr; }
+}
+
+@media (max-width: 760px) {
+  :root { --control-height: 44px; }
+  .kpi-value { min-height: 30px; }
+  .dashboard-filters > .row { width: 100%; }
+  .dashboard-filters > .row > .field { flex: 1 1 140px; }
+  .dashboard-filters .field select { width: 100%; max-width: none; }
+}
