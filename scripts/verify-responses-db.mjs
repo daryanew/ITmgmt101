@@ -117,6 +117,41 @@ await runDbSuite({ tag: "respond", title: "response and progress" }, async (h) =
   }
 
   // ------------------------------------------------------------ concurrency
+  await h.race("two simultaneous responses to the same assignment", {
+    AB: ["ok", "STALE_VERSION"],
+    BA: ["STALE_VERSION", "ok"],
+  }, async () => {
+    const s = await pending(w2);
+    const auditsBefore = await admin.auditEvent.count({
+      where: {
+        entityId: s.row.id,
+        action: "assignment.respond",
+      },
+    });
+
+    return {
+      a: () => accept(w2, s.row.id),
+      b: () => accept(w2, s.row.id),
+
+      verify: async () => {
+        const row = await rowOf(s.row.id);
+        const auditsAfter = await admin.auditEvent.count({
+          where: {
+            entityId: s.row.id,
+            action: "assignment.respond",
+          },
+        });
+
+        return (
+          row.responseStatus === "ACCEPTED" &&
+          row.version === 1 &&
+          row.respondedById === w2.id &&
+          auditsAfter === auditsBefore + 1
+        );
+      },
+    };
+  });
+  
   await h.race("accept vs shift cancel", { AB: ["ok", "ok"], BA: ["ASSIGNMENT_CANCELLED", "ok"] }, async () => {
     const s = await pending(w2);
     return {
