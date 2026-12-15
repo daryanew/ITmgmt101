@@ -5,7 +5,7 @@ import {
   parseBatchOperationBody,
   parseJsonBody,
   rejectEquipmentCrossOriginRequest,
-  requireEquipmentManager,
+  requireEquipmentTransactionPermission,
 } from "../../_shared";
 
 export const dynamic = "force-dynamic";
@@ -16,7 +16,6 @@ export async function POST(request: Request) {
     if (crossOrigin) return crossOrigin;
 
     const actor = await requireUser();
-    requireEquipmentManager(actor);
     const parsedBody = await parseJsonBody(request);
     if (!parsedBody.ok) return parsedBody.response;
     const operation = parseBatchOperationBody(parsedBody.body);
@@ -26,6 +25,7 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
+    requireEquipmentTransactionPermission(actor, operation.value.type);
 
     return NextResponse.json(await confirmEquipmentBatch(actor, operation.value));
   } catch (error) {

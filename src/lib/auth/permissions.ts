@@ -52,6 +52,7 @@ export const OWN_PERMISSIONS = [
   "assignments.respond_own",
   "schedule.view_own",
   "equipment.view_own",
+  "equipment.transact_own",
   "workload.view_own",
   "work_completion.view_own",
   "work_completion.submit_own",
@@ -132,6 +133,7 @@ export const RECORD_ACCESS = {
   equipment: {
     read: { any: "equipment.view_all", own: "equipment.view_own" },
     manage: { any: "equipment.manage" },
+    transact: { any: "equipment.manage", own: "equipment.transact_own" },
   },
   workload: {
     read: { any: "workload.view_all", own: "workload.view_own" },

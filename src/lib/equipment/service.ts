@@ -12,7 +12,12 @@ import {
 import { AuthorizationError, authorizationErrorResponse, recordAudit, type AuthenticatedUser } from "@/lib/auth/authorize";
 import { hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/prisma";
-import type { EquipmentBatchOperation, EquipmentDamageInput, EquipmentRegistrationInput } from "./validation";
+import type {
+  EquipmentAllocationInput,
+  EquipmentBatchOperation,
+  EquipmentDamageInput,
+  EquipmentRegistrationInput,
+} from "./validation";
 
 const TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
 const ACTIVE_ALLOCATION_STATUSES = ["RESERVED", "CHECKED_OUT"] as const;
@@ -71,6 +76,16 @@ async function requireActiveActor(tx: Prisma.TransactionClient, actor: Viewer, e
 
 function canManage(role: UserRole) {
   return hasPermission(role, "equipment.manage");
+}
+
+function assertCanTransact(role: UserRole, operation: EquipmentBatchOperation) {
+  if (canManage(role)) return;
+  if (
+    !hasPermission(role, "equipment.transact_own") ||
+    (operation.type !== "CHECKOUT" && operation.type !== "CHECKIN")
+  ) {
+    forbidden();
+  }
 }
 
 function assertCanRegister(role: UserRole) {
@@ -178,8 +193,15 @@ function validateBatchItem(
   operation: EquipmentBatchOperation,
   equipment: Equipment & { allocations: AllocationForEquipment[] },
 ): EquipmentBatchIssue | null {
-  if (!isManager && !isPersonallyAllocated(actor.id, equipment)) {
-    return issue(operation.equipmentIds.find((key) => key === equipment.id) ?? equipment.inventoryNumber, "FORBIDDEN", "Workers can only transact personally allocated equipment.");
+  if (!isManager) {
+    const requiredStatuses = operation.type === "CHECKOUT" ? ["RESERVED", "CHECKED_OUT"] : ["CHECKED_OUT"];
+    const personallyAllocated = operation.type !== "TRANSFER" &&
+      equipment.allocations.some(
+        (allocation) => allocation.responsibleUserId === actor.id && requiredStatuses.includes(allocation.status),
+      );
+    if (!personallyAllocated) {
+      return issue(operation.equipmentIds.find((key) => key === equipment.id) ?? equipment.inventoryNumber, "FORBIDDEN", "Workers can only transact personally allocated equipment.");
+    }
   }
 
   if (operation.type === "CHECKOUT") {
@@ -268,7 +290,7 @@ export async function validateEquipmentBatch(
   actor: Viewer,
   operation: EquipmentBatchOperation,
 ): Promise<{ valid: boolean; issues: EquipmentBatchIssue[] }> {
-  if (!hasPermission(actor.role, "equipment.manage") && !hasPermission(actor.role, "equipment.view_own")) forbidden();
+  assertCanTransact(actor.role, operation);
   const rows = await prisma.equipment.findMany({
     where: { OR: [{ id: { in: operation.equipmentIds } }, { inventoryNumber: { in: operation.equipmentIds } }] },
     select: { id: true, inventoryNumber: true },
@@ -299,6 +321,7 @@ export async function validateEquipmentBatch(
   const actorRow = users.find((user) => user.id === actor.id);
   if (!actorRow?.isActive || !hasPermission(actorRow.role, "equipment.view_own")) forbidden();
   const effectiveActor = { ...actor, role: actorRow.role };
+  assertCanTransact(effectiveActor.role, operation);
   const isManager = canManage(actorRow.role);
   const typedEquipment = details.map((item) => ({ ...item, allocations: asAllocationRows(item.allocations) }));
   issues.push(...typedEquipment.flatMap((item) => {
@@ -324,6 +347,7 @@ async function confirmBatchInTransaction(
         : undefined;
   const { actorRow, users } = await requireActiveActor(tx, actor, targetHolderId ? [targetHolderId] : []);
   const effectiveActor = { ...actor, role: actorRow.role };
+  assertCanTransact(effectiveActor.role, operation);
   const isManager = canManage(actorRow.role);
 
   const rows = await lockEquipmentRows(tx, operation.equipmentIds);
@@ -337,6 +361,7 @@ async function confirmBatchInTransaction(
   issues.push(...(await validateLocation(tx, operation, equipment)));
 
   if (issues.length > 0) {
+    if (issues.some((item) => item.code === "FORBIDDEN")) forbidden();
     throw new EquipmentOperationError(409, "The batch is no longer valid. No equipment was changed.", issues);
   }
 
@@ -540,6 +565,76 @@ export async function registerEquipment(
     }
     throw error;
   }
+}
+
+/** Reserves one physical equipment row for an event, rejecting overlapping active allocations. */
+export async function reserveEquipmentAllocation(
+  actor: Viewer,
+  input: EquipmentAllocationInput,
+): Promise<EquipmentAllocation> {
+  return prisma.$transaction(async (tx) => {
+    const userIds = input.responsibleUserId ? [input.responsibleUserId] : [];
+    const { actorRow, users } = await requireActiveActor(tx, actor, userIds);
+    assertCanRegister(actorRow.role);
+    if (input.responsibleUserId && !users.some((user) => user.id === input.responsibleUserId && user.isActive)) {
+      throw new EquipmentOperationError(400, "The responsible employee is not active.");
+    }
+
+    const rows = await lockEquipmentRows(tx, [input.equipmentId]);
+    if (rows.length === 0) throw new EquipmentOperationError(404, "Equipment was not found.");
+    const [equipment] = await loadLockedEquipment(tx, rows);
+    if (!equipment) throw new EquipmentOperationError(404, "Equipment was not found.");
+    if (equipment.status !== "AVAILABLE" || equipment.currentHolderId !== null || equipment.condition === "NEEDS_REPAIR") {
+      throw new EquipmentOperationError(409, "Equipment is not available for allocation.");
+    }
+
+    const overlapping = await tx.equipmentAllocation.aggregate({
+      where: {
+        equipmentId: equipment.id,
+        status: { in: [...ACTIVE_ALLOCATION_STATUSES] },
+        reservedFrom: { lt: input.reservedUntil },
+        reservedUntil: { gt: input.reservedFrom },
+      },
+      _sum: { quantity: true },
+    });
+    if ((overlapping._sum.quantity ?? 0) + input.quantity > 1) {
+      throw new EquipmentOperationError(409, "The allocation overlaps an existing reservation.");
+    }
+
+    const allocation = await tx.equipmentAllocation.create({
+      data: {
+        eventId: input.eventId,
+        equipmentId: equipment.id,
+        responsibleUserId: input.responsibleUserId,
+        quantity: input.quantity,
+        reservedFrom: input.reservedFrom,
+        reservedUntil: input.reservedUntil,
+        notes: input.notes,
+        createdById: actor.id,
+      },
+    });
+    const transaction = await tx.equipmentTransaction.create({
+      data: {
+        equipmentId: equipment.id,
+        actorId: actor.id,
+        type: "ALLOCATION_RESERVED",
+        allocationId: allocation.id,
+        quantity: allocation.quantity,
+        notes: allocation.notes,
+      },
+    });
+    await recordAudit(tx, actor, {
+      action: "equipment.allocation_reserved",
+      entityType: "EquipmentAllocation",
+      entityId: allocation.id,
+      metadata: {
+        equipmentId: equipment.id,
+        eventId: input.eventId,
+        transactionId: transaction.id,
+      },
+    });
+    return allocation;
+  }, TRANSACTION_OPTIONS);
 }
 
 /**

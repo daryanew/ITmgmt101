@@ -121,6 +121,8 @@ CREATE TABLE public."EquipmentAllocation" (
   "updatedAt" TIMESTAMP(3) NOT NULL,
 
   CONSTRAINT "EquipmentAllocation_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "EquipmentAllocation_quantity_check" CHECK ("quantity" = 1),
+  CONSTRAINT "EquipmentAllocation_reservation_interval_check" CHECK ("reservedUntil" > "reservedFrom"),
   CONSTRAINT "EquipmentAllocation_equipmentId_fkey"
     FOREIGN KEY ("equipmentId")
     REFERENCES public."Equipment" ("id")

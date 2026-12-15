@@ -28,6 +28,7 @@ const REGISTRATION_FIELDS = [
   "currentLocation",
 ] as const;
 const BATCH_FIELDS = ["type", "equipmentIds", "holderId", "locationId", "condition", "notes"] as const;
+const ALLOCATION_FIELDS = ["eventId", "equipmentId", "responsibleUserId", "quantity", "reservedFrom", "reservedUntil", "notes"] as const;
 
 export type EquipmentRegistrationInput = {
   name: string;
@@ -38,6 +39,16 @@ export type EquipmentRegistrationInput = {
   condition: EquipmentCondition;
   status: EquipmentStatus;
   locationName: string;
+};
+
+export type EquipmentAllocationInput = {
+  eventId: string;
+  equipmentId: string;
+  responsibleUserId: string | null;
+  quantity: 1;
+  reservedFrom: Date;
+  reservedUntil: Date;
+  notes: string | null;
 };
 
 export type EquipmentBatchOperation =
@@ -64,6 +75,25 @@ export type EquipmentDamageInput = {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseDateTime(value: unknown): Date | null {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
+  ) {
+    return null;
+  }
+  const date = new Date(value);
+  const calendarDate = new Date(`${value.slice(0, 10)}T00:00:00Z`);
+  if (
+    Number.isNaN(date.getTime()) ||
+    Number.isNaN(calendarDate.getTime()) ||
+    calendarDate.toISOString().slice(0, 10) !== value.slice(0, 10)
+  ) {
+    return null;
+  }
+  return date;
 }
 
 function isEnumValue<T extends string>(value: unknown, values: readonly T[]): value is T {
@@ -136,6 +166,44 @@ export function parseEquipmentRegistration(body: unknown): ValidationResult<Equi
       condition: body.condition as EquipmentCondition,
       status: body.status as EquipmentStatus,
       locationName,
+    },
+  };
+}
+
+/** Validates a manager's reservation of one physical equipment row. */
+export function parseEquipmentAllocation(body: unknown): ValidationResult<EquipmentAllocationInput> {
+  if (!isPlainObject(body)) return { ok: false, errors: { body: "Request body must be a JSON object." } };
+  const errors: FieldErrors = {};
+  rejectUnknownFields(body, ALLOCATION_FIELDS, errors);
+
+  if (!isValidId(body.eventId)) errors.eventId = "Choose a valid event.";
+  if (!isValidId(body.equipmentId)) errors.equipmentId = "Choose a valid equipment item.";
+  let responsibleUserId: string | null = null;
+  if (body.responsibleUserId !== undefined && body.responsibleUserId !== null) {
+    if (!isValidId(body.responsibleUserId)) errors.responsibleUserId = "Choose a valid employee.";
+    else responsibleUserId = body.responsibleUserId;
+  }
+  if (body.quantity !== undefined && body.quantity !== 1) errors.quantity = "Each equipment row represents one physical unit.";
+  const reservedFrom = parseDateTime(body.reservedFrom);
+  const reservedUntil = parseDateTime(body.reservedUntil);
+  if (!reservedFrom) errors.reservedFrom = "Provide a valid reservation start date and time with a timezone.";
+  if (!reservedUntil) errors.reservedUntil = "Provide a valid reservation end date and time with a timezone.";
+  if (reservedFrom && reservedUntil && reservedUntil <= reservedFrom) {
+    errors.reservedUntil = "Reservation end must be after its start.";
+  }
+
+  const notes = parseNotes(body.notes, errors);
+  if (Object.keys(errors).length > 0 || !reservedFrom || !reservedUntil) return { ok: false, errors };
+  return {
+    ok: true,
+    value: {
+      eventId: body.eventId as string,
+      equipmentId: body.equipmentId as string,
+      responsibleUserId,
+      quantity: 1,
+      reservedFrom,
+      reservedUntil,
+      notes: notes ?? null,
     },
   };
 }

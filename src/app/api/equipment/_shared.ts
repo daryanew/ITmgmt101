@@ -20,6 +20,18 @@ export function requireEquipmentManager(viewer: EquipmentViewer): void {
   }
 }
 
+export function requireEquipmentTransactionPermission(
+  viewer: EquipmentViewer,
+  operationType: EquipmentBatchOperation["type"],
+): void {
+  if (
+    !hasPermission(viewer.role, "equipment.manage") &&
+    (!hasPermission(viewer.role, "equipment.transact_own") || operationType === "TRANSFER")
+  ) {
+    throw new AuthorizationError(403, "You do not have permission to perform this equipment transaction.");
+  }
+}
+
 export function equipmentReadableWhere(viewer: EquipmentViewer): Prisma.EquipmentWhereInput {
   if (hasPermission(viewer.role, "equipment.view_all")) return {};
   if (!hasPermission(viewer.role, "equipment.view_own")) {
