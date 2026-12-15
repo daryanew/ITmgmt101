@@ -19,20 +19,79 @@ enum AssignmentStatus {
   DONE
 }
 
+enum EquipmentCategory {
+  SOUND
+  LIGHTING
+  VIDEO
+  STAGE
+}
+
+enum EquipmentCondition {
+  GOOD
+  FAIR
+  NEEDS_REPAIR
+}
+
+enum EquipmentStatus {
+  AVAILABLE
+  IN_USE
+  MAINTENANCE
+}
+
+enum EquipmentAllocationStatus {
+  RESERVED
+  CHECKED_OUT
+  RETURNED
+  CANCELLED
+}
+
+enum EquipmentDamageSeverity {
+  MINOR
+  MODERATE
+  SEVERE
+}
+
+enum EquipmentDamageStatus {
+  OPEN
+  IN_REPAIR
+  RESOLVED
+  DISMISSED
+}
+
+enum EquipmentTransactionType {
+  REGISTRATION
+  CHECKOUT
+  CHECKIN
+  TRANSFER
+  ALLOCATION_RESERVED
+  ALLOCATION_CANCELLED
+  DAMAGE_REPORTED
+  DAMAGE_RESOLVED
+}
+
 model User {
-  id              String           @id @default(cuid())
-  telegramId      String           @unique
-  displayName     String
-  username        String?
-  role            UserRole
-  isActive        Boolean          @default(true)
-  sessions        AuthSession[]
-  auditEvents     AuditEvent[]     @relation("AuditActor")
-  assignedTasks   Assignment[]     @relation("AssignedTasks")
-  createdTasks    Assignment[]     @relation("CreatedTasks")
-  employeeProfile EmployeeProfile?
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  id                              String                  @id @default(cuid())
+  telegramId                      String                  @unique
+  displayName                     String
+  username                        String?
+  role                            UserRole
+  isActive                        Boolean                 @default(true)
+  sessions                        AuthSession[]
+  auditEvents                     AuditEvent[]            @relation("AuditActor")
+  assignedTasks                   Assignment[]            @relation("AssignedTasks")
+  createdTasks                    Assignment[]            @relation("CreatedTasks")
+  employeeProfile                 EmployeeProfile?
+  equipmentHeld                   Equipment[]             @relation("EquipmentCurrentHolder")
+  responsibleEquipmentAllocations EquipmentAllocation[]   @relation("EquipmentAllocationResponsibleUser")
+  createdEquipmentAllocations     EquipmentAllocation[]   @relation("EquipmentAllocationCreator")
+  cancelledEquipmentAllocations   EquipmentAllocation[]   @relation("EquipmentAllocationCanceller")
+  reportedEquipmentDamage         EquipmentDamageReport[] @relation("EquipmentDamageReporter")
+  resolvedEquipmentDamage         EquipmentDamageReport[] @relation("EquipmentDamageResolver")
+  equipmentTransactions           EquipmentTransaction[]  @relation("EquipmentTransactionActor")
+  equipmentTransactionsFromHolder EquipmentTransaction[]  @relation("EquipmentTransactionFromHolder")
+  equipmentTransactionsToHolder   EquipmentTransaction[]  @relation("EquipmentTransactionToHolder")
+  createdAt                       DateTime                @default(now())
+  updatedAt                       DateTime                @updatedAt
 
   @@index([role, isActive])
 }
@@ -93,4 +152,123 @@ model Assignment {
 
   @@index([assigneeId, status])
   @@index([createdById, createdAt])
+}
+
+model EquipmentLocation {
+  id                       String                 @id @default(cuid())
+  name                     String                 @unique
+  currentEquipment         Equipment[]
+  transactionsFromLocation EquipmentTransaction[] @relation("EquipmentTransactionFromLocation")
+  transactionsToLocation   EquipmentTransaction[] @relation("EquipmentTransactionToLocation")
+  createdAt                DateTime               @default(now())
+  updatedAt                DateTime               @updatedAt
+}
+
+model Equipment {
+  id                String                  @id @default(cuid())
+  inventoryNumber   String                  @unique
+  name              String
+  category          EquipmentCategory
+  brand             String
+  model             String
+  serialNumber      String?
+  condition         EquipmentCondition
+  status            EquipmentStatus         @default(AVAILABLE)
+  currentHolderId   String?
+  currentLocationId String?
+  currentHolder     User?                   @relation("EquipmentCurrentHolder", fields: [currentHolderId], references: [id], onDelete: Restrict)
+  currentLocation   EquipmentLocation?      @relation(fields: [currentLocationId], references: [id], onDelete: Restrict)
+  allocations       EquipmentAllocation[]
+  damageReports     EquipmentDamageReport[]
+  transactions      EquipmentTransaction[]
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  @@index([currentHolderId])
+  @@index([currentLocationId])
+  @@index([status, category])
+}
+
+model EquipmentAllocation {
+  id                 String                    @id @default(cuid())
+  eventId            String
+  equipmentId        String
+  responsibleUserId  String?
+  quantity           Int                       @default(1)
+  status             EquipmentAllocationStatus @default(RESERVED)
+  reservedFrom       DateTime
+  reservedUntil      DateTime
+  notes              String?                   @db.Text
+  cancelledAt        DateTime?
+  cancelledById      String?
+  cancellationReason String?                   @db.Text
+  version            Int                       @default(1)
+  createdById        String
+  equipment          Equipment                 @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+  responsibleUser    User?                     @relation("EquipmentAllocationResponsibleUser", fields: [responsibleUserId], references: [id], onDelete: Restrict)
+  cancelledBy        User?                     @relation("EquipmentAllocationCanceller", fields: [cancelledById], references: [id], onDelete: Restrict)
+  createdBy          User                      @relation("EquipmentAllocationCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  transactions       EquipmentTransaction[]
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
+
+  @@index([eventId, status, reservedFrom, reservedUntil])
+  @@index([equipmentId, status, reservedFrom, reservedUntil])
+  @@index([responsibleUserId, status])
+  @@index([createdById, createdAt])
+}
+
+model EquipmentDamageReport {
+  id              String                  @id @default(cuid())
+  equipmentId     String
+  reporterId      String
+  resolvedById    String?
+  description     String                  @db.Text
+  severity        EquipmentDamageSeverity
+  status          EquipmentDamageStatus   @default(OPEN)
+  reportedAt      DateTime                @default(now())
+  resolvedAt      DateTime?
+  resolutionNotes String?                 @db.Text
+  equipment       Equipment               @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+  reporter        User                    @relation("EquipmentDamageReporter", fields: [reporterId], references: [id], onDelete: Restrict)
+  resolvedBy      User?                   @relation("EquipmentDamageResolver", fields: [resolvedById], references: [id], onDelete: Restrict)
+  transaction     EquipmentTransaction?
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  @@index([equipmentId, status])
+  @@index([reporterId, reportedAt])
+}
+
+model EquipmentTransaction {
+  id              String                   @id @default(cuid())
+  equipmentId     String
+  actorId         String
+  type            EquipmentTransactionType
+  fromHolderId    String?
+  toHolderId      String?
+  fromLocationId  String?
+  toLocationId    String?
+  statusBefore    EquipmentStatus?
+  statusAfter     EquipmentStatus?
+  conditionBefore EquipmentCondition?
+  conditionAfter  EquipmentCondition?
+  quantity        Int                      @default(1)
+  allocationId    String?
+  damageReportId  String?                  @unique
+  batchId         String?
+  notes           String?                  @db.Text
+  equipment       Equipment                @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+  actor           User                     @relation("EquipmentTransactionActor", fields: [actorId], references: [id], onDelete: Restrict)
+  fromHolder      User?                    @relation("EquipmentTransactionFromHolder", fields: [fromHolderId], references: [id], onDelete: Restrict)
+  toHolder        User?                    @relation("EquipmentTransactionToHolder", fields: [toHolderId], references: [id], onDelete: Restrict)
+  fromLocation    EquipmentLocation?       @relation("EquipmentTransactionFromLocation", fields: [fromLocationId], references: [id], onDelete: Restrict)
+  toLocation      EquipmentLocation?       @relation("EquipmentTransactionToLocation", fields: [toLocationId], references: [id], onDelete: Restrict)
+  allocation      EquipmentAllocation?     @relation(fields: [allocationId], references: [id], onDelete: Restrict)
+  damageReport    EquipmentDamageReport?   @relation(fields: [damageReportId], references: [id], onDelete: Restrict)
+  createdAt       DateTime                 @default(now())
+
+  @@index([equipmentId, createdAt])
+  @@index([actorId, createdAt])
+  @@index([batchId])
 }

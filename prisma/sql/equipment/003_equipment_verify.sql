@@ -1,0 +1,97 @@
+-- Read-only verification of the Equipment Management schema and security.
+-- Run after 001_equipment_schema.sql and 002_equipment_security.sql commit.
+
+BEGIN TRANSACTION READ ONLY;
+
+-- Each row should show table_exists=true, rls_enabled=true, and both
+-- *_no_table_privileges=true.
+SELECT
+  expected.table_name,
+  table_class.oid IS NOT NULL AS table_exists,
+  COALESCE(table_class.relrowsecurity, FALSE) AS rls_enabled,
+  NOT COALESCE(
+    has_table_privilege(
+      'anon',
+      table_class.oid,
+      'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN'
+    ),
+    FALSE
+  ) AS anon_no_table_privileges,
+  NOT COALESCE(
+    has_table_privilege(
+      'authenticated',
+      table_class.oid,
+      'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN'
+    ),
+    FALSE
+  ) AS authenticated_no_table_privileges
+FROM (
+  VALUES
+    ('EquipmentLocation'),
+    ('Equipment'),
+    ('EquipmentAllocation'),
+    ('EquipmentDamageReport'),
+    ('EquipmentTransaction')
+) AS expected(table_name)
+LEFT JOIN pg_class AS table_class
+  ON table_class.relnamespace = 'public'::regnamespace
+ AND table_class.relname = expected.table_name
+ AND table_class.relkind = 'r'
+ORDER BY expected.table_name;
+
+-- Review all columns, nullability, and defaults against schema.prisma.
+SELECT
+  table_name,
+  column_name,
+  data_type,
+  is_nullable,
+  column_default
+FROM information_schema.columns
+WHERE table_schema = 'public'
+  AND table_name IN (
+    'EquipmentLocation',
+    'Equipment',
+    'EquipmentAllocation',
+    'EquipmentDamageReport',
+    'EquipmentTransaction'
+  )
+ORDER BY table_name, ordinal_position;
+
+-- Review primary keys, unique constraints, and foreign-key delete behavior.
+SELECT
+  tc.table_name,
+  tc.constraint_name,
+  tc.constraint_type,
+  rc.delete_rule
+FROM information_schema.table_constraints AS tc
+LEFT JOIN information_schema.referential_constraints AS rc
+  ON rc.constraint_catalog = tc.constraint_catalog
+ AND rc.constraint_schema = tc.constraint_schema
+ AND rc.constraint_name = tc.constraint_name
+WHERE tc.constraint_schema = 'public'
+  AND tc.table_name IN (
+    'EquipmentLocation',
+    'Equipment',
+    'EquipmentAllocation',
+    'EquipmentDamageReport',
+    'EquipmentTransaction'
+  )
+ORDER BY tc.table_name, tc.constraint_type, tc.constraint_name;
+
+-- Review indexes, including the inventory-number and location-name uniques.
+SELECT
+  tablename,
+  indexname,
+  indexdef
+FROM pg_indexes
+WHERE schemaname = 'public'
+  AND tablename IN (
+    'EquipmentLocation',
+    'Equipment',
+    'EquipmentAllocation',
+    'EquipmentDamageReport',
+    'EquipmentTransaction'
+  )
+ORDER BY tablename, indexname;
+
+COMMIT;
