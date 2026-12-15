@@ -70,7 +70,12 @@ function lockUserRows(tx: Prisma.TransactionClient, ids: string[]) {
 async function requireActiveActor(tx: Prisma.TransactionClient, actor: Viewer, extraUserIds: string[] = []) {
   const users = await lockUserRows(tx, [actor.id, ...extraUserIds]);
   const actorRow = users.find((user) => user.id === actor.id);
-  if (!actorRow?.isActive || !hasPermission(actorRow.role, "equipment.view_own")) forbidden();
+  if (
+    !actorRow?.isActive ||
+    (!hasPermission(actorRow.role, "equipment.view_all") && !hasPermission(actorRow.role, "equipment.view_own"))
+  ) {
+    forbidden();
+  }
   return { actorRow, users };
 }
 
@@ -319,7 +324,12 @@ export async function validateEquipmentBatch(
     select: { id: true, role: true, isActive: true },
   });
   const actorRow = users.find((user) => user.id === actor.id);
-  if (!actorRow?.isActive || !hasPermission(actorRow.role, "equipment.view_own")) forbidden();
+  if (
+    !actorRow?.isActive ||
+    (!hasPermission(actorRow.role, "equipment.view_all") && !hasPermission(actorRow.role, "equipment.view_own"))
+  ) {
+    forbidden();
+  }
   const effectiveActor = { ...actor, role: actorRow.role };
   assertCanTransact(effectiveActor.role, operation);
   const isManager = canManage(actorRow.role);

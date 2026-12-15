@@ -56,6 +56,8 @@ async function main(url) {
   const check = (name, value, detail = "") => {
     results.push({ name, ok: Boolean(value), detail: clean(detail) });
   };
+  const isCheckConstraintViolation = (error) =>
+    error?.code === "P2004" || (error instanceof Error && /code: "23514"/.test(error.message));
 
   globalThis.__equipmentDb = (key) => {
     const current = context.getStore();
@@ -300,9 +302,9 @@ async function main(url) {
     }
     check(
       "database constraint rejects allocation quantity greater than one",
-      ["P2004", "P2010"].includes(quantityError?.code) &&
+      isCheckConstraintViolation(quantityError) &&
         await admin.equipmentAllocation.count({ where: { equipmentId: allocationItem.id } }) === beforeInvalid,
-      quantityError?.code ?? "",
+      quantityError?.code ?? `${quantityError?.name ?? "no error code"}: ${quantityError?.message ?? "constraint did not reject the row"}`,
     );
     let intervalError;
     try {
@@ -317,9 +319,9 @@ async function main(url) {
     }
     check(
       "database constraint rejects an empty allocation interval",
-      ["P2004", "P2010"].includes(intervalError?.code) &&
+      isCheckConstraintViolation(intervalError) &&
         await admin.equipmentAllocation.count({ where: { equipmentId: allocationItem.id } }) === beforeInvalid,
-      intervalError?.code ?? "",
+      intervalError?.code ?? `${intervalError?.name ?? "no error code"}: ${intervalError?.message ?? "constraint did not reject the row"}`,
     );
   } catch (error) {
     check("database test execution completed without an unexpected error", false, error?.message ?? error);
