@@ -1,21 +1,42 @@
+
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth/authorize";
-import { assignmentErrorResponse, createAssignment, listAssignments } from "@/lib/assignments/service";
-import { parseAssignmentCreate, parseAssignmentListFilters } from "@/lib/assignments/validation";
+import {
+  assignmentErrorResponse,
+  createAssignment,
+  listAssignments,
+} from "@/lib/assignments/service";
+import {
+  parseAssignmentCreate,
+  parseAssignmentListFilters,
+} from "@/lib/assignments/validation";
 import { rejectCrossOriginRequest } from "@/lib/employees/service";
+import { notifyAssignmentCreated } from "@/lib/telegram/notifications";
 
 export const dynamic = "force-dynamic";
 
 // GET /api/assignments?assignee=&status=
-// Managers (assignments.view_all): every assignment. Workers (assignments.view_own): only their own.
+// Managers: every assignment. Workers: only their own.
 export async function GET(request: Request) {
   try {
     const viewer = await requireUser();
-    const filters = parseAssignmentListFilters(new URL(request.url).searchParams);
+    const filters = parseAssignmentListFilters(
+      new URL(request.url).searchParams
+    );
+
     if (!filters.ok) {
-      return NextResponse.json({ error: "Invalid filters.", fieldErrors: filters.errors }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: "Invalid filters.",
+          fieldErrors: filters.errors,
+        },
+        { status: 400 }
+      );
     }
-    return NextResponse.json({ assignments: await listAssignments(viewer, filters.value) });
+
+    return NextResponse.json({
+      assignments: await listAssignments(viewer, filters.value),
+    });
   } catch (error) {
     const response = assignmentErrorResponse(error);
     if (response) return response;
@@ -23,7 +44,7 @@ export async function GET(request: Request) {
   }
 }
 
-// POST /api/assignments — assignments.manage. Body: { title, description?, assigneeId, dueAt? }.
+// POST /api/assignments — create an assignment and notify the employee.
 export async function POST(request: Request) {
   try {
     const crossOrigin = rejectCrossOriginRequest(request);
@@ -32,19 +53,34 @@ export async function POST(request: Request) {
     const actor = await requireUser();
 
     let body: unknown;
+
     try {
       body = await request.json();
     } catch {
-      return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Request body must be valid JSON." },
+        { status: 400 }
+      );
     }
 
     const input = parseAssignmentCreate(body);
+
     if (!input.ok) {
-      const first = Object.values(input.errors)[0] ?? "Assignment details are invalid.";
-      return NextResponse.json({ error: first, fieldErrors: input.errors }, { status: 400 });
+      const first =
+        Object.values(input.errors)[0] ?? "Assignment details are invalid.";
+
+      return NextResponse.json(
+        { error: first, fieldErrors: input.errors },
+        { status: 400 }
+      );
     }
 
-    return NextResponse.json({ assignment: await createAssignment(actor, input.value) }, { status: 201 });
+    const assignment = await createAssignment(actor, input.value);
+
+    // Notification failure must not undo the successful assignment.
+    await notifyAssignmentCreated(assignment);
+
+    return NextResponse.json({ assignment }, { status: 201 });
   } catch (error) {
     const response = assignmentErrorResponse(error);
     if (response) return response;

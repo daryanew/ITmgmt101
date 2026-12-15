@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Avatar } from "@/components/ui/avatar";
 import type { EmployeeDto } from "@/lib/employees/dto";
 import { RoleBadge, SpecializationChips, StatusBadge } from "./badges";
 
@@ -21,10 +22,15 @@ export function EmployeeList({ employees }: { employees: EmployeeDto[] }) {
             {employees.map((employee) => (
               <tr key={employee.id}>
                 <td>
-                  <Link className="employee-link" href={`/employees/${employee.id}`}>
-                    {employee.displayName}
-                  </Link>
-                  {employee.username && <span className="muted-text">@{employee.username}</span>}
+                  <span className="person">
+                    <Avatar name={employee.displayName} />
+                    <span>
+                      <Link className="employee-link" href={`/employees/${employee.id}`}>
+                        {employee.displayName}
+                      </Link>
+                      {employee.username && <span className="muted-text">@{employee.username}</span>}
+                    </span>
+                  </span>
                 </td>
                 <td>{employee.jobTitle ?? <span className="muted-text">—</span>}</td>
                 <td>
@@ -47,7 +53,10 @@ export function EmployeeList({ employees }: { employees: EmployeeDto[] }) {
           <li key={employee.id}>
             <Link className="employee-card" href={`/employees/${employee.id}`}>
               <span className="employee-card-head">
-                <strong>{employee.displayName}</strong>
+                <span className="person">
+                  <Avatar name={employee.displayName} />
+                  <strong>{employee.displayName}</strong>
+                </span>
                 <StatusBadge isActive={employee.isActive} />
               </span>
               <span className="muted-text">{employee.jobTitle ?? "No job title"}</span>

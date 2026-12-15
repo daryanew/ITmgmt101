@@ -27,12 +27,10 @@ export default async function TeamPage({ searchParams }: PageProps) {
     <main className="page-shell">
       <AppHeader nav={MANAGER_NAV} />
       <section className="welcome compact-welcome">
-        <p className="eyebrow">MANAGER WORKSPACE</p>
         <h1>Assignments</h1>
-        <p className="subheading">Allocate work to your team and keep it moving.</p>
       </section>
       <TeamWorkspace canRegister={canRegister} initialAssignee={assignee} initialStatus={status} />
-      <footer className="page-footer">IOSIS OPERATIONS HUB <span>ASSIGNMENTS</span></footer>
+      <footer className="page-footer">IOSIS OPERATIONS HUB <span>TIMES ARE ASIA/TASHKENT</span></footer>
     </main>
   );
 }

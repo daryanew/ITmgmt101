@@ -8,9 +8,13 @@
 //   npm run verify:assignments -- --url http://127.0.0.1:3000
 // They WRITE to the development database: they register clearly marked test
 // workers (Telegram IDs starting with 9<run tag>), create test assignments and
-// change demo account status. In `finally` they delete only the records and
-// sessions created by this run and restore demo account status. Audit records
-// are kept. Refuses to run unless the database is the designated dev database.
+// change demo account status. The Stage 3.0 legacy-gate section also inserts,
+// directly through Prisma, one synthetic Shift with one scheduled assignment and
+// one legacy CANCELLED assignment (titles start with the run's prefix). In
+// `finally` they delete only the records and sessions created by this run
+// (assignments, then shifts, then users) and restore demo account status. Audit
+// records are kept. Refuses to run unless the database is the designated dev
+// database. Requires migration 002 on that database.
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -106,7 +110,8 @@ check("filters: bad assignee rejected", !parseAssignmentListFilters(new URLSearc
 const service = readFileSync(new URL("../src/lib/assignments/service.ts", import.meta.url), "utf8");
 const section = (start, end) => service.slice(service.indexOf(start), end ? service.indexOf(end) : undefined);
 const createBody = section("export async function createAssignment", "export async function updateAssignmentStatus");
-const updateBody = section("export async function updateAssignmentStatus", "export type AssignmentSummary");
+// Code only: line comments (which describe the locks in words) are removed.
+const updateBody = section("export async function updateAssignmentStatus", "export type AssignmentSummary").replace(/^\s*\/\/.*$/gm, "");
 const listBody = section("export async function listAssignments", "export async function createAssignment");
 check("list: managers by assignments.view_all, workers by view_own, otherwise forbidden", /assignments\.view_all/.test(listBody) && /assignments\.view_own/.test(listBody) && /forbidden\(\)/.test(listBody));
 check("list: workers are always limited to their own assignments", /where\.assigneeId = viewer\.id/.test(listBody));
@@ -116,10 +121,19 @@ check("create: assignee and creator locked together in ID order (no deadlock wit
 check("create: creator is the signed-in user", /createdById: actor\.id/.test(createBody));
 check("create: audit in the same transaction", /recordAudit\(tx, actor/.test(createBody) && /"assignment\.create"/.test(createBody));
 check("update: row locked FOR UPDATE", /FOR UPDATE/.test(updateBody));
-check("update: owner from database via canAccessRecord", /canAccessRecord\(actor, "assignment", "updateStatus", current\.assigneeId\)/.test(updateBody));
+check(
+  "update: assignee and actor User rows locked together, in ID order, FOR SHARE before the assignment (global lock order)",
+  /WHERE id = \$\{assigneeId\} OR id = \$\{actor\.id\}\s+ORDER BY id\s+FOR SHARE/.test(updateBody) && updateBody.indexOf("FOR SHARE") < updateBody.indexOf("FOR UPDATE"),
+);
+check("update: acting user revalidated under the lock (active, same role)", /!actorRow\.isActive/.test(updateBody) && /actorRow\.role !== actor\.role/.test(updateBody));
+check("update: owner from database via canAccessRecord", /canAccessRecord\(actor, "assignment", "updateStatus", assigneeId\)/.test(updateBody));
+check("update: owner revalidated under the lock", /current\.assigneeId !== assigneeId/.test(updateBody));
+check("update: scheduled rows rejected (409 USE_SCHEDULED_ENDPOINT)", /current\.shiftId !== null/.test(updateBody) && /"USE_SCHEDULED_ENDPOINT"/.test(updateBody));
+check("update: cancelled rows rejected (409 ASSIGNMENT_CANCELLED)", /current\.status === "CANCELLED"/.test(updateBody) && /"ASSIGNMENT_CANCELLED"/.test(updateBody));
 check("update: stale expectedStatus -> 409", /expectedStatus !== current\.status/.test(updateBody) && /AssignmentOperationError\(409/.test(updateBody));
-check("update: same status is a no-op without audit", /input\.status === current\.status/.test(updateBody) && /changed: false/.test(updateBody));
-check("update: transitions checked", /isAllowedTransition\(/.test(updateBody));
+check("update: same status is a no-op without audit", /!decision\.changed/.test(updateBody) && /changed: false/.test(updateBody));
+check("update: transitions decided by the lifecycle policy with live assignee activity (N4)", /canTransitionProgress\(/.test(updateBody) && /assigneeActive: assignees\[0\]\.isActive/.test(updateBody) && !/isAllowedTransition\(/.test(updateBody));
+check("list: legacy assignments only (shiftId: null)", /\{ shiftId: null \}/.test(listBody));
 check("update: audit in the same transaction", /recordAudit\(tx, actor/.test(updateBody) && /"assignment\.status_change"/.test(updateBody));
 check("service never deletes assignments", !/assignment\.delete/.test(service));
 
@@ -171,6 +185,7 @@ if (baseUrl) {
   const titlePrefix = `[verify ${runTag}]`;
   const createdUserIds = new Set();
   const createdAssignmentIds = new Set();
+  const createdShiftIds = new Set();
   const auditBefore = await prisma.auditEvent.count();
   let restore = null;
 
@@ -221,10 +236,15 @@ if (baseUrl) {
       total: noneYet ? 0 : read("Total"),
     };
   }
+  // Legacy summary semantics (§23.6 item 4): legacy rows only, CANCELLED not counted.
+  /** Marks a synthetic worker's open legacy tasks as done, so they can be deactivated again (D9). */
+  const completeOpenWork = (assigneeId) => prisma.assignment.updateMany({ where: { assigneeId, status: { in: ["TODO", "IN_PROGRESS"] } }, data: { status: "DONE" } });
+
   async function summaryFromDatabase(userId) {
-    const groups = await prisma.assignment.groupBy({ by: ["status"], where: { assigneeId: userId }, _count: { _all: true } });
+    const groups = await prisma.assignment.groupBy({ by: ["status"], where: { assigneeId: userId, shiftId: null }, _count: { _all: true } });
     const summary = { TODO: 0, IN_PROGRESS: 0, DONE: 0, total: 0 };
     for (const group of groups) {
+      if (group.status === "CANCELLED") continue;
       summary[group.status] = group._count._all;
       summary.total += group._count._all;
     }
@@ -335,6 +355,10 @@ if (baseUrl) {
     // Assignments survive deactivation.
     const y = await createAssignment({ title: `${titlePrefix} Y`, assigneeId: userA }, m2.cookie);
     check("create: manager-02 -> 201", y.status === 201, `status ${y.status}`);
+    // D9/N5: open work blocks deactivation. Once it is resolved, deactivation keeps the records.
+    const offBlocked = await send("POST", `/api/employees/${userA}/status`, { isActive: false }, m2.cookie);
+    check("status: open work blocks deactivation -> 409 DEACTIVATION_BLOCKED", offBlocked.status === 409 && offBlocked.json?.code === "DEACTIVATION_BLOCKED", `status ${offBlocked.status}`);
+    await completeOpenWork(userA);
     const yBefore = await prisma.assignment.findUnique({ where: { id: y.json?.assignment?.id } });
     const offA = await send("POST", `/api/employees/${userA}/status`, { isActive: false }, m2.cookie);
     check("status: /api/employees/[id]/status deactivates -> 200", offA.status === 200 && offA.json?.changed === true);
@@ -423,18 +447,20 @@ if (baseUrl) {
     const userC = regC.json?.employee?.id;
     check("race setup: worker C registered", regC.status === 201);
     for (let round = 1; round <= 5; round++) {
+      await completeOpenWork(userC);
       const [deactivate, create] = await Promise.all([
         send("PATCH", `/api/team/${userC}`, { isActive: false }, m1.cookie),
         createAssignment({ title: `${titlePrefix} race ${round}`, assigneeId: userC }, m2.cookie),
       ]);
-      // Either the creation was serialised before the deactivation (201, the
-      // assignment is kept) or after it (400). Never a server error, and never an
-      // assignment that disappears or a worker that stays active.
-      const consistent = deactivate.status === 200 && (create.status === 201 || create.status === 400);
-      check(`race ${round}: deactivation 200, creation 201 (before) or 400 (after)`, consistent, `deactivate ${deactivate.status}, create ${create.status}`);
+      // Either the creation was serialised first (201, so the open task now blocks
+      // the deactivation, D9) or the deactivation was (200, so the creation is
+      // refused). Never a server error and never an inactive worker with new work.
+      const createdFirst = create.status === 201 && deactivate.status === 409 && deactivate.json?.code === "DEACTIVATION_BLOCKED";
+      const deactivatedFirst = deactivate.status === 200 && create.status === 400;
+      check(`race ${round}: creation 201 then deactivation blocked, or deactivation 200 then creation 400`, createdFirst || deactivatedFirst, `deactivate ${deactivate.status}, create ${create.status}`);
       const stateC = await prisma.user.findUnique({ where: { id: userC }, select: { isActive: true } });
       const kept = create.status !== 201 || (await prisma.assignment.findUnique({ where: { id: create.json.assignment.id } }))?.assigneeId === userC;
-      check(`race ${round}: worker inactive afterwards and any created assignment kept`, stateC?.isActive === false && kept);
+      check(`race ${round}: worker active exactly when the creation won, and its assignment kept`, stateC?.isActive === createdFirst && kept);
       const back = await send("PATCH", `/api/team/${userC}`, { isActive: true }, m1.cookie);
       if (back.status !== 200) check(`race ${round}: reactivation`, false, `status ${back.status}`);
     }
@@ -471,6 +497,7 @@ if (baseUrl) {
     };
     for (let round = 1; round <= RACE_ROUNDS; round++) {
       // Two-way: manager-01 renames D while manager-02 deactivates D.
+      await completeOpenWork(userD);
       const [edit, off] = await race([
         () => send("PATCH", `/api/employees/${userD}`, { displayName: `Verify Worker D ${runTag} r${round}a` }, m1.cookie),
         () => send("PATCH", `/api/team/${userD}`, { isActive: false }, m2.cookie),
@@ -488,6 +515,7 @@ if (baseUrl) {
       if (on.status !== 200) check(`profile race ${round}: reactivation`, false, `status ${on.status}`);
 
       // Three-way: rename + deactivate + create an assignment for D at the same time.
+      await completeOpenWork(userD);
       const [edit3, off3, create3] = await race([
         () => send("PATCH", `/api/employees/${userD}`, { displayName: `Verify Worker D ${runTag} r${round}b` }, m1.cookie),
         () => send("POST", `/api/employees/${userD}/status`, { isActive: false }, m2.cookie),
@@ -498,7 +526,7 @@ if (baseUrl) {
       if (off3.status === 200) deactivations += 1;
       check(
         `profile race ${round} (edit + deactivate + create): no server error`,
-        edit3.status === 200 && off3.status === 200 && (create3.status === 201 || create3.status === 400),
+        edit3.status === 200 && ((off3.status === 200 && create3.status === 400) || (off3.status === 409 && off3.json?.code === "DEACTIVATION_BLOCKED" && create3.status === 201)),
         `edit ${edit3.status}, deactivate ${off3.status}, create ${create3.status}`,
       );
       const on3 = await send("PATCH", `/api/team/${userD}`, { isActive: true }, m2.cookie);
@@ -535,6 +563,214 @@ if (baseUrl) {
     check("status: manager cannot deactivate self -> 400", (await send("POST", `/api/employees/${m1.user.id}/status`, { isActive: false }, m1.cookie)).status === 400);
     check("status: worker-03 still active after rejected requests", (await prisma.user.findUnique({ where: { id: w3.user.id } }))?.isActive === true);
 
+    // ------------------------------------------------ Legacy compatibility gate (Stage 3.0, §23.6, N4, U1)
+    // Synthetic fixtures, inserted directly (no scheduling API exists yet): a shift
+    // with one scheduled PENDING assignment for worker-02, and one legacy CANCELLED
+    // assignment for worker-02. Shapes follow the database integrity suite.
+    const gateShift = await prisma.shift.create({
+      data: {
+        title: `${titlePrefix} gate shift`,
+        startsAt: new Date("2030-06-01T10:00:00+05:00"),
+        endsAt: new Date("2030-06-01T18:00:00+05:00"),
+        createdById: m1.user.id,
+      },
+      select: { id: true },
+    });
+    createdShiftIds.add(gateShift.id);
+    const gateScheduled = await prisma.assignment.create({
+      data: {
+        title: `${titlePrefix} gate scheduled`,
+        assigneeId: w2.user.id,
+        createdById: m1.user.id,
+        shiftId: gateShift.id,
+        plannedStartAt: new Date("2030-06-01T10:00:00+05:00"),
+        plannedEndAt: new Date("2030-06-01T18:00:00+05:00"),
+        responseStatus: "PENDING",
+      },
+      select: { id: true },
+    });
+    createdAssignmentIds.add(gateScheduled.id);
+    const gateCancelled = await prisma.assignment.create({
+      data: {
+        title: `${titlePrefix} gate cancelled`,
+        assigneeId: w2.user.id,
+        createdById: m1.user.id,
+        status: "CANCELLED",
+        cancelledAt: new Date(),
+        cancelledById: m1.user.id,
+        cancelReason: "Synthetic cancellation (verify-assignments)",
+      },
+      select: { id: true },
+    });
+    createdAssignmentIds.add(gateCancelled.id);
+    const sId = gateScheduled.id;
+    const cId = gateCancelled.id;
+    const rowSnapshot = async (id) => JSON.stringify(await prisma.assignment.findUnique({ where: { id } }));
+    const sBefore = await rowSnapshot(sId);
+    const cBefore = await rowSnapshot(cId);
+
+    // Legacy views (U1): scheduled rows excluded, cancelled rows included (read-only).
+    const ids = (response) => (response.json?.assignments ?? []).map((a) => a.id);
+    const gateListM = await get("/api/assignments", m1.cookie);
+    check("gate list: manager list excludes the scheduled assignment", gateListM.status === 200 && !ids(gateListM).includes(sId));
+    check("gate list: manager list includes the cancelled assignment as CANCELLED", gateListM.json?.assignments?.find((a) => a.id === cId)?.status === "CANCELLED");
+    const gateListMF = await get(`/api/assignments?assignee=${w2.user.id}`, m1.cookie);
+    check("gate list: manager ?assignee= filter excludes scheduled, includes cancelled", gateListMF.status === 200 && !ids(gateListMF).includes(sId) && ids(gateListMF).includes(cId));
+    const gateListW = await get("/api/assignments", w2.cookie);
+    check("gate list: worker's own list excludes scheduled, includes cancelled", gateListW.status === 200 && !ids(gateListW).includes(sId) && ids(gateListW).includes(cId));
+    check("gate list: no scheduled row anywhere in the legacy list", (await prisma.assignment.count({ where: { id: { in: ids(gateListM) }, NOT: { shiftId: null } } })) === 0);
+    check("gate list: ?status=CANCELLED is not a legacy filter -> 400", (await get("/api/assignments?status=CANCELLED", m1.cookie)).status === 400);
+    check("gate list: other worker does not see the cancelled assignment", !ids(await get("/api/assignments", w3.cookie)).includes(cId));
+
+    // Legacy PATCH rejects scheduled rows (409 USE_SCHEDULED_ENDPOINT).
+    const sm = await setAssignmentStatus(sId, { status: "IN_PROGRESS" }, m1.cookie);
+    check("gate patch: manager on scheduled -> 409 USE_SCHEDULED_ENDPOINT", sm.status === 409 && sm.json?.code === "USE_SCHEDULED_ENDPOINT", `status ${sm.status} ${sm.json?.code}`);
+    const sw = await setAssignmentStatus(sId, { status: "IN_PROGRESS", expectedStatus: "TODO" }, w2.cookie);
+    check("gate patch: owning worker on scheduled -> 409 USE_SCHEDULED_ENDPOINT", sw.status === 409 && sw.json?.code === "USE_SCHEDULED_ENDPOINT");
+    check("gate patch: other worker on scheduled -> 403", (await setAssignmentStatus(sId, { status: "IN_PROGRESS" }, w3.cookie)).status === 403);
+    check("gate patch: same-status request on scheduled is also 409 (no silent no-op)", (await setAssignmentStatus(sId, { status: "TODO" }, m1.cookie)).status === 409);
+    check("gate patch: manager DONE on scheduled -> 409", (await setAssignmentStatus(sId, { status: "DONE" }, m2.cookie)).status === 409);
+
+    // Legacy PATCH rejects cancelled rows (409 ASSIGNMENT_CANCELLED).
+    for (const [label, body, cookie] of [
+      ["manager -> TODO", { status: "TODO" }, m1.cookie],
+      ["manager -> DONE", { status: "DONE" }, m2.cookie],
+      ["manager -> IN_PROGRESS with expectedStatus", { status: "IN_PROGRESS", expectedStatus: "DONE" }, m1.cookie],
+      ["owning worker -> IN_PROGRESS", { status: "IN_PROGRESS" }, w2.cookie],
+    ]) {
+      const r = await setAssignmentStatus(cId, body, cookie);
+      check(`gate patch: cancelled, ${label} -> 409 ASSIGNMENT_CANCELLED`, r.status === 409 && r.json?.code === "ASSIGNMENT_CANCELLED", `status ${r.status} ${r.json?.code}`);
+    }
+    check("gate patch: other worker on cancelled -> 403", (await setAssignmentStatus(cId, { status: "TODO" }, w3.cookie)).status === 403);
+    check("gate patch: status CANCELLED cannot be requested -> 400", (await setAssignmentStatus(xId, { status: "CANCELLED" }, m1.cookie)).status === 400);
+
+    // Scheduling fields are rejected by the legacy endpoints.
+    const fieldCreate = await createAssignment({ title: `${titlePrefix} gate field`, assigneeId: w2.user.id, shiftId: gateShift.id }, m1.cookie);
+    check("gate fields: create with shiftId -> 400 with the explicit message", fieldCreate.status === 400 && fieldCreate.json?.fieldErrors?.shiftId === "Scheduling fields cannot be set through this endpoint.");
+    check("gate fields: create with isTeamLead -> 400", (await createAssignment({ title: `${titlePrefix} gate field`, assigneeId: w2.user.id, isTeamLead: true }, m1.cookie)).status === 400);
+    check("gate fields: create with responseStatus -> 400", (await createAssignment({ title: `${titlePrefix} gate field`, assigneeId: w2.user.id, responseStatus: "PENDING" }, m1.cookie)).status === 400);
+    const fieldPatch = await setAssignmentStatus(xId, { status: "TODO", plannedStartAt: "2030-06-01T10:00:00Z" }, m1.cookie);
+    check("gate fields: PATCH with plannedStartAt -> 400 with the explicit message", fieldPatch.status === 400 && fieldPatch.json?.fieldErrors?.plannedStartAt === "Scheduling fields cannot be set through this endpoint.");
+    check("gate fields: PATCH with cancelReason -> 400", (await setAssignmentStatus(xId, { status: "TODO", cancelReason: "x" }, m1.cookie)).status === 400);
+    check("gate fields: rejected creates created nothing", (await prisma.assignment.count({ where: { title: `${titlePrefix} gate field` } })) === 0);
+    const legacyCreated = await prisma.assignment.findMany({ where: { title: { startsWith: titlePrefix }, id: { notIn: [sId, cId] } }, select: { shiftId: true, responseStatus: true } });
+    check("gate create: every assignment created through the legacy API is legacy", legacyCreated.length > 0 && legacyCreated.every((a) => a.shiftId === null && a.responseStatus === "NOT_REQUIRED"));
+
+    // Targeted concurrency: parallel legacy PATCHes on scheduled / cancelled rows.
+    const parallelScheduled = await Promise.all(Array.from({ length: 5 }, (_, i) => setAssignmentStatus(sId, { status: i % 2 ? "DONE" : "IN_PROGRESS" }, i % 2 ? m1.cookie : m2.cookie)));
+    check("gate race: 5 parallel PATCHes on the scheduled row are all 409", parallelScheduled.every((r) => r.status === 409 && r.json?.code === "USE_SCHEDULED_ENDPOINT"), parallelScheduled.map((r) => r.status).join(","));
+    const parallelCancelled = await Promise.all(Array.from({ length: 5 }, (_, i) => setAssignmentStatus(cId, { status: ["TODO", "IN_PROGRESS", "DONE"][i % 3] }, i % 2 ? m1.cookie : m2.cookie)));
+    check("gate race: 5 parallel PATCHes on the cancelled row are all 409", parallelCancelled.every((r) => r.status === 409 && r.json?.code === "ASSIGNMENT_CANCELLED"), parallelCancelled.map((r) => r.status).join(","));
+    check("gate: scheduled row byte-identical after all rejected requests", (await rowSnapshot(sId)) === sBefore);
+    check("gate: cancelled row byte-identical after all rejected requests", (await rowSnapshot(cId)) === cBefore);
+    check("gate: no audit record for the rejected requests", (await auditCount({ entityId: { in: [sId, cId] } })) === 0);
+
+    // N4: no reopening of completed work for an inactive employee (worker F).
+    const regF = await register("/api/employees", { displayName: `Verify Worker F ${runTag}`, telegramId: testTelegramId(6) }, m1.cookie);
+    const userF = regF.json?.employee?.id;
+    check("N4 setup: worker F registered", regF.status === 201);
+    const f1 = await createAssignment({ title: `${titlePrefix} N4 done`, assigneeId: userF }, m1.cookie);
+    const f2 = await createAssignment({ title: `${titlePrefix} N4 open`, assigneeId: userF }, m1.cookie);
+    const f1Id = f1.json?.assignment?.id;
+    const f2Id = f2.json?.assignment?.id;
+    check("N4 setup: F's assignment set DONE (200)", (await setAssignmentStatus(f1Id, { status: "DONE" }, m1.cookie)).status === 200);
+    const offF = await send("POST", `/api/employees/${userF}/status`, { isActive: false }, m2.cookie);
+    check("N4 setup: the API refuses to deactivate F with open work (D9)", offF.status === 409 && offF.json?.code === "DEACTIVATION_BLOCKED", `status ${offF.status}`);
+    // Accounts deactivated before D9 can still hold open work: reproduce that state directly.
+    await prisma.user.update({ where: { id: userF }, data: { isActive: false } });
+    const reopenTodo = await setAssignmentStatus(f1Id, { status: "TODO", expectedStatus: "DONE" }, m1.cookie);
+    check("N4: manager reopen DONE -> TODO for inactive F -> 409 ASSIGNEE_INACTIVE", reopenTodo.status === 409 && reopenTodo.json?.code === "ASSIGNEE_INACTIVE", `status ${reopenTodo.status} ${reopenTodo.json?.code}`);
+    const reopenProgress = await setAssignmentStatus(f1Id, { status: "IN_PROGRESS" }, m2.cookie);
+    check("N4: manager reopen DONE -> IN_PROGRESS for inactive F -> 409 ASSIGNEE_INACTIVE", reopenProgress.status === 409 && reopenProgress.json?.code === "ASSIGNEE_INACTIVE");
+    check("N4: F's completed assignment is still DONE", (await prisma.assignment.findUnique({ where: { id: f1Id } }))?.status === "DONE");
+    check("N4: same status DONE for inactive F is an idempotent no-op", (await setAssignmentStatus(f1Id, { status: "DONE" }, m1.cookie)).json?.changed === false);
+    const closeOpen = await setAssignmentStatus(f2Id, { status: "DONE" }, m2.cookie);
+    check("N4: other manager changes for inactive F are preserved (TODO -> DONE, 200)", closeOpen.status === 200 && closeOpen.json?.changed === true);
+    check("N4 setup: F reactivated (200)", (await send("POST", `/api/employees/${userF}/status`, { isActive: true }, m2.cookie)).status === 200);
+    const reopenActive = await setAssignmentStatus(f1Id, { status: "TODO" }, m1.cookie);
+    check("N4: after reactivation the manager can reopen again (200)", reopenActive.status === 200 && reopenActive.json?.changed === true);
+    check("N4: audit has exactly the real changes for F's assignments", (await auditCount({ action: "assignment.status_change", entityId: f1Id })) === 2 && (await auditCount({ action: "assignment.status_change", entityId: f2Id })) === 1);
+
+    // Targeted concurrency: manager reopen vs deactivation of the assignee (worker G).
+    // The reopen locks G's and the acting manager's User rows FOR SHARE (ID order)
+    // before the assignment; the deactivation locks all active managers, G and its
+    // actor FOR UPDATE (ID order). Either the reopen commits first (200) or it sees
+    // the deactivation and is rejected (409 ASSIGNEE_INACTIVE). Never 5xx, never a
+    // deadlock (no retries hide one), never a reopen for an already-inactive employee.
+    // Rounds alternate which request queues first on G's row, held by this test,
+    // so both transaction orders occur and the requests overlap in every round.
+    const regG = await register("/api/employees", { displayName: `Verify Worker G ${runTag}`, telegramId: testTelegramId(7) }, m1.cookie);
+    const userG = regG.json?.employee?.id;
+    check("N4 race setup: worker G registered", regG.status === 201);
+    const g1 = await createAssignment({ title: `${titlePrefix} N4 race`, assigneeId: userG }, m1.cookie);
+    const g1Id = g1.json?.assignment?.id;
+    const N4_ROUNDS = 20;
+    /** Waits until PostgreSQL shows at least `n` sessions blocked on a lock. */
+    const waitForBlocked = async (n) => {
+      for (let i = 0; i < 250; i++) {
+        const [row] = await prisma.$queryRaw`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`;
+        if (row.n >= n) return true;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      return false;
+    };
+    let reopenWins = 0;
+    let deactivationFirst = 0;
+    let serverErrors = 0;
+    let n4Overlaps = 0;
+    const n4Statuses = [];
+    for (let round = 1; round <= N4_ROUNDS; round++) {
+      const ready = await setAssignmentStatus(g1Id, { status: "DONE" }, m1.cookie);
+      if (ready.status !== 200) check(`N4 race ${round}: setup DONE`, false, `status ${ready.status}`);
+      const spans = [];
+      const timed = async (call) => {
+        const start = performance.now();
+        const response = await call();
+        spans.push({ start, end: performance.now() });
+        return response;
+      };
+      // Odd rounds: the reopen queues first; even rounds: the deactivation does.
+      const reopenCall = () => timed(() => setAssignmentStatus(g1Id, { status: "TODO", expectedStatus: "DONE" }, m1.cookie));
+      const offCall = () => timed(() => send("PATCH", `/api/team/${userG}`, { isActive: false }, m2.cookie));
+      const [firstCall, secondCall] = round % 2 === 1 ? [reopenCall, offCall] : [offCall, reopenCall];
+      let pending = [];
+      await prisma.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userG} FOR UPDATE`;
+          pending.push(firstCall());
+          const firstBlocked = await waitForBlocked(1);
+          pending.push(secondCall());
+          if (!firstBlocked || !(await waitForBlocked(2))) check(`N4 race ${round}: both requests queued on the held row`, false);
+        },
+        { timeout: 20000 },
+      );
+      const answers = await Promise.all(pending);
+      const [reopen, off] = round % 2 === 1 ? answers : [answers[1], answers[0]];
+      if (Math.max(...spans.map((s) => s.start)) < Math.min(...spans.map((s) => s.end))) n4Overlaps += 1;
+      if (reopen.status >= 500 || off.status >= 500) serverErrors += 1;
+      if (reopen.status === 409 && reopen.json?.code === "ASSIGNEE_INACTIVE") deactivationFirst += 1;
+      n4Statuses.push(`${reopen.status}/${off.status}`);
+      const finalG1 = (await prisma.assignment.findUnique({ where: { id: g1Id } }))?.status;
+      const stateG = await prisma.user.findUnique({ where: { id: userG }, select: { isActive: true } });
+      const consistent =
+        (reopen.status === 200 && finalG1 === "TODO" && off.status === 409 && off.json?.code === "DEACTIVATION_BLOCKED" && stateG?.isActive === true) ||
+        (off.status === 200 && stateG?.isActive === false && reopen.status === 409 && reopen.json?.code === "ASSIGNEE_INACTIVE" && finalG1 === "DONE");
+      if (reopen.status === 200) reopenWins += 1;
+      check(`N4 race ${round}: reopen 200 then deactivation blocked, or deactivation 200 then reopen 409; state consistent`, consistent, `reopen ${reopen.status} ${reopen.json?.code ?? ""}, deactivate ${off.status}, final ${finalG1}`);
+      const back = await send("PATCH", `/api/team/${userG}`, { isActive: true }, m2.cookie);
+      if (back.status !== 200) check(`N4 race ${round}: reactivation`, false, `status ${back.status}`);
+    }
+    const g1Reopens = await prisma.auditEvent.count({ where: { action: "assignment.status_change", entityId: g1Id, metadata: { path: ["from"], equals: "DONE" } } });
+    check("N4 race: one reopen audit per successful reopen", g1Reopens === reopenWins, `${g1Reopens} audits, ${reopenWins} reopens`);
+    check("N4 race: requests overlapped in time in every round", n4Overlaps === N4_ROUNDS, `${n4Overlaps} of ${N4_ROUNDS}`);
+    check("N4 race: zero HTTP 5xx responses (no deadlock)", serverErrors === 0, `${serverErrors} rounds with 5xx`);
+    check(
+      "N4 race: both valid transaction orders observed (reopen first and deactivation first)",
+      reopenWins >= 1 && deactivationFirst >= 1 && reopenWins + deactivationFirst === N4_ROUNDS,
+      `reopen first ${reopenWins}, deactivation first ${deactivationFirst}, rounds ${N4_ROUNDS}`,
+    );
+    console.log(`[verify-assignments] N4 race status codes (reopen/deactivate): ${n4Statuses.join(" ")}`);
+
     // ------------------------------------------------ Assignment Summary
     // worker-02 now has X (TODO); add one DONE assignment to make the counts non-trivial.
     const z = await createAssignment({ title: `${titlePrefix} Z`, assigneeId: w2.user.id }, m1.cookie);
@@ -545,6 +781,9 @@ if (baseUrl) {
     const dbW2 = await summaryFromDatabase(w2.user.id);
     const pageW2Manager = await summaryFromPage(w2.user.id, m1.cookie);
     check("summary: manager view matches the database", pageW2Manager.hasSection && sameSummary(pageW2Manager, dbW2), `page ${JSON.stringify(pageW2Manager)}, db ${JSON.stringify(dbW2)}`);
+    const w2Legacy = await prisma.assignment.count({ where: { assigneeId: w2.user.id, shiftId: null, NOT: { status: "CANCELLED" } } });
+    const w2Fixtures = await prisma.assignment.count({ where: { id: { in: [sId, cId] }, assigneeId: w2.user.id } });
+    check("summary: scheduled and cancelled fixtures exist but are not counted (§23.6 item 4)", w2Fixtures === 2 && pageW2Manager.total === w2Legacy, `page total ${pageW2Manager.total}, legacy ${w2Legacy}`);
     const pageW2Own = await summaryFromPage(w2.user.id, w2.cookie);
     check("summary: worker's own view matches the database", pageW2Own.hasSection && sameSummary(pageW2Own, dbW2), `page ${JSON.stringify(pageW2Own)}`);
     const pageA2 = await summaryFromPage(userA, m1.cookie);
@@ -563,7 +802,12 @@ if (baseUrl) {
         !foreignPage.text.includes("Assignment Summary"),
       `status ${foreignPage.status}`,
     );
-    check("summary: page never calls task counts workload", pageW2Manager.hasSection && !/Workload/.test((await get(`/employees/${w2.user.id}`, m1.cookie)).text.replace(/not a measure of workload/g, "")));
+    check("summary: page never calls task counts workload", pageW2Manager.hasSection && !/Workload/.test(
+      (await get(`/employees/${w2.user.id}`, m1.cookie)).text
+        // The page content only: the main menu has its own Workload link, and scripts repeat the menu.
+        .replace(/<script[\s\S]*?<\/script>|<nav[\s\S]*?<\/nav>/g, "")
+        .replace(/not a measure of workload/g, ""),
+    ));
 
     // ------------------------------------------------ Audit privacy
     const runAudits = await prisma.auditEvent.findMany({ where: { createdAt: { gte: new Date(Number(runTag) - 1000) } } });
@@ -581,6 +825,16 @@ if (baseUrl) {
       check("cleanup: test assignments removed", true, `${removed.count} removed`);
     } catch (error) {
       check("cleanup: test assignments removed", false, error instanceof Error ? error.message : String(error));
+    }
+    // 1b. Delete only the synthetic shifts of this run (after their assignments; by ID and title prefix).
+    try {
+      const removed = await prisma.shift.deleteMany({
+        where: { OR: [{ id: { in: [...createdShiftIds] } }, { title: { startsWith: titlePrefix } }] },
+      });
+      const left = await prisma.shift.count({ where: { title: { startsWith: titlePrefix } } });
+      check("cleanup: synthetic shifts removed", left === 0, `${removed.count} removed, ${left} left`);
+    } catch (error) {
+      check("cleanup: synthetic shifts removed", false, error instanceof Error ? error.message : String(error));
     }
     // 2. Delete only the test workers registered by this run (ID and Telegram prefix must both match).
     try {

@@ -119,3 +119,25 @@ export async function recordAudit(
     },
   });
 }
+
+/**
+ * Same records as recordAudit, written in one statement. For changes that
+ * affect many rows at once (for example cancelling a shift), so the audit does
+ * not need one database round trip per row inside the transaction.
+ */
+export async function recordAuditMany(
+  client: AuditClient,
+  actor: Pick<AuthenticatedUser, "id">,
+  entries: ReadonlyArray<{ action: string; entityType?: string; entityId?: string; metadata?: Prisma.InputJsonValue }>,
+): Promise<void> {
+  if (entries.length === 0) return;
+  await client.auditEvent.createMany({
+    data: entries.map((entry) => ({
+      actorId: actor.id,
+      action: entry.action,
+      entityType: entry.entityType,
+      entityId: entry.entityId,
+      metadata: entry.metadata,
+    })),
+  });
+}

@@ -8,6 +8,16 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
+// -----------------------------------------------------------------------------
+// Scheduling (Stage 2, docs/SCHEDULING_DESIGN.md §3, §23).
+// The scheduling tables, columns and enums are created ONLY by the reviewed SQL
+// migrations in prisma/sql/scheduling/ (N6 option A, M6). This schema is kept
+// in sync with them. CHECK constraints, partial unique indexes, RLS and
+// privilege revocations live only in SQL (Prisma cannot represent them).
+// Do NOT run `prisma db push` against a database that contains them (M9,
+// docs/operations/SCHEDULING_DATABASE_RUNBOOK.md).
+// -----------------------------------------------------------------------------
+
 enum UserRole {
   MANAGER
   WORKER
@@ -17,6 +27,107 @@ enum AssignmentStatus {
   TODO
   IN_PROGRESS
   DONE
+  CANCELLED // Stage 2 (migration 001). Not a legacy UI transition.
+  NOT_PERFORMED // Attendance (migration 004). Set only through attendance recording.
+}
+
+enum AssignmentResponse {
+  NOT_REQUIRED
+  PENDING
+  ACCEPTED
+  DECLINED
+}
+
+enum ResponseSource {
+  EMPLOYEE
+  MANAGER_ON_BEHALF
+}
+
+enum DeclineReason {
+  SCHEDULE_CONFLICT
+  ILLNESS
+  PERSONAL
+  LACKS_SKILL
+  TRAVEL
+  OTHER
+}
+
+enum ShiftKind {
+  SETUP
+  OPERATION
+  DISMANTLE
+  TRANSPORT
+  OTHER
+}
+
+enum ShiftStatus {
+  PLANNED
+  CANCELLED
+}
+
+enum Complexity {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum TimingMode {
+  INHERIT
+  OFFSET
+}
+
+enum SchedulingWarning {
+  OVERLAP
+  UNAVAILABLE
+  SPECIALIZATION_MISMATCH
+  LONG_DURATION
+  LONG_TRAVEL
+  TRAVEL_DUPLICATES_TRANSPORT
+  TRAVEL_COVER_INVALID
+}
+
+enum UnavailabilityReason {
+  TIME_OFF
+  SICK
+  OTHER_WORK
+  OTHER
+}
+
+// Attendance (migrations 004-005, docs/ATTENDANCE_PERFORMANCE_PLAN.md).
+enum AttendanceOutcome {
+  FULL_ATTENDANCE
+  PARTIAL_ATTENDANCE
+  NO_SHOW
+  EXCUSED_ABSENCE
+}
+
+enum AttendanceSource {
+  MANAGER_RECORDED
+  EMPLOYEE_REPORT_APPROVED
+  EMPLOYEE_REPORT_CORRECTED
+}
+
+enum AttendanceCorrectionReason {
+  DATA_ENTRY_ERROR
+  LATE_INFORMATION
+  TIMESHEET_RECONCILIATION
+  EMPLOYEE_CLARIFICATION
+  OTHER
+}
+
+enum WorkReportStatus {
+  SUBMITTED
+  RETURNED
+  SUPERSEDED
+  APPROVED
+  CORRECTED
+}
+
+enum WorkReportReturnReason {
+  TIMES_UNCLEAR
+  MISSING_BREAKS
+  TRAVEL_UNCLEAR
+  OTHER
 }
 
 enum EquipmentCategory {
@@ -93,6 +204,28 @@ model User {
   createdAt                       DateTime                @default(now())
   updatedAt                       DateTime                @updatedAt
 
+  // Scheduling back-relations (Prisma-only; no column on the User table).
+  respondedAssignments  Assignment[]             @relation("AssignmentRespondedBy")
+  cancelledAssignments  Assignment[]             @relation("AssignmentCancelledBy")
+  createdShifts         Shift[]                  @relation("ShiftCreatedBy")
+  cancelledShifts       Shift[]                  @relation("ShiftCancelledBy")
+  longDurationAcks      Shift[]                  @relation("ShiftLongDurationAckBy")
+  schedulingOverrides   SchedulingOverride[]     @relation("OverrideCreatedBy")
+  unavailability        EmployeeUnavailability[] @relation("UnavailabilityUser")
+  createdUnavailability EmployeeUnavailability[] @relation("UnavailabilityCreatedBy")
+
+  // Attendance back-relations (Prisma-only; no column on the User table).
+  submittedWorkReports WorkReport[]         @relation("WorkReportSubmittedBy")
+  reviewedWorkReports  WorkReport[]         @relation("WorkReportReviewedBy")
+  confirmedAttendance  AttendanceRecord[]   @relation("AttendanceConfirmedBy")
+  createdAttendance    AttendanceRecord[]   @relation("AttendanceCreatedBy")
+  attendanceRevisions  AttendanceRevision[] @relation("AttendanceRevisionActor")
+
+  // Event Management back-relations (Prisma-only; no column on the User table).
+  managedEvents   Event[] @relation("EventManager")
+  createdEvents   Event[] @relation("EventCreatedBy")
+  cancelledEvents Event[] @relation("EventCancelledBy")
+
   @@index([role, isActive])
 }
 
@@ -137,6 +270,62 @@ model AuditEvent {
   @@index([entityType, entityId])
 }
 
+/// Time-boxed operational block (Event -> Shift -> Assignment, D3).
+model Shift {
+  id                      String      @id @default(cuid())
+  title                   String
+  locationLabel           String?
+  kind                    ShiftKind   @default(OPERATION)
+  status                  ShiftStatus @default(PLANNED)
+  startsAt                DateTime    @db.Timestamptz(3)
+  endsAt                  DateTime    @db.Timestamptz(3)
+  complexity              Complexity  @default(MEDIUM)
+  headcount               Int?
+  /// Manager-only operational notes.
+  notes                   String?
+  /// D8 acknowledgement of a > 24 h shift, bound to the exact interval below.
+  longDurationAckReason   String?
+  longDurationAckById     String?
+  longDurationAckAt       DateTime?   @db.Timestamptz(3)
+  longDurationAckStartsAt DateTime?   @db.Timestamptz(3)
+  longDurationAckEndsAt   DateTime?   @db.Timestamptz(3)
+  cancelledAt             DateTime?   @db.Timestamptz(3)
+  cancelledById           String?
+  cancelReason            String?
+  version                 Int         @default(0)
+  createdById             String
+  createdAt               DateTime    @default(now())
+  updatedAt               DateTime    @updatedAt
+
+  createdBy         User               @relation("ShiftCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  cancelledBy       User?              @relation("ShiftCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  longDurationAckBy User?              @relation("ShiftLongDurationAckBy", fields: [longDurationAckById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  requirements      ShiftRequirement[]
+  assignments       Assignment[]
+
+  /// NULL for a standalone shift. Event fields are never copied into the shift.
+  eventId String?
+  event   Event?  @relation(fields: [eventId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([startsAt])
+  @@index([eventId, startsAt])
+}
+
+/// Required specialization x quantity for one shift.
+model ShiftRequirement {
+  id             String       @id @default(cuid())
+  shiftId        String
+  /// EmployeeProfile specialization code.
+  specialization String
+  quantity       Int
+  shift          Shift        @relation(fields: [shiftId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  assignments    Assignment[]
+
+  @@unique([shiftId, specialization])
+}
+
+/// Legacy assignments: shiftId = null (behaviour unchanged). Scheduled
+/// assignments: one employee on one shift with a response and a progress state.
 model Assignment {
   id          String           @id @default(cuid())
   title       String
@@ -150,8 +339,247 @@ model Assignment {
   createdAt   DateTime         @default(now())
   updatedAt   DateTime         @updatedAt
 
+  // Scheduling columns (Stage 2): nullable or with a constant default, so
+  // existing legacy rows need no backfill.
+  shiftId                 String?
+  timingMode              TimingMode         @default(INHERIT)
+  startOffsetMinutes      Int                @default(0)
+  endOffsetMinutes        Int                @default(0)
+  plannedStartAt          DateTime?          @db.Timestamptz(3)
+  plannedEndAt            DateTime?          @db.Timestamptz(3)
+  travelBeforeMinutes     Int                @default(0)
+  travelAfterMinutes      Int                @default(0)
+  /// Explicit duplicate-journey link to a TRANSPORT assignment of the same employee (R1/R2).
+  travelBeforeCoveredById String?
+  travelAfterCoveredById  String?
+  dutySpecialization      String?
+  isTeamLead              Boolean            @default(false)
+  responseStatus          AssignmentResponse @default(NOT_REQUIRED)
+  responseSource          ResponseSource?
+  respondedAt             DateTime?          @db.Timestamptz(3)
+  respondedById           String?
+  lateAcceptance          Boolean            @default(false)
+  declineReasonCode       DeclineReason?
+  declineComment          String?
+  lateWithdrawal          Boolean            @default(false)
+  cancelledAt             DateTime?          @db.Timestamptz(3)
+  cancelledById           String?
+  cancelReason            String?
+  replacesAssignmentId    String?            @unique
+  version                 Int                @default(0)
+  /// Set when a row is declined: true = withdrawal of an acceptance, false =
+  /// first answer. Null = not declined, or declined before this column existed.
+  withdrawal              Boolean?
+
+  shift              Shift?               @relation(fields: [shiftId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  duty               ShiftRequirement?    @relation(fields: [shiftId, dutySpecialization], references: [shiftId, specialization], onDelete: Restrict, onUpdate: Restrict)
+  respondedBy        User?                @relation("AssignmentRespondedBy", fields: [respondedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  cancelledBy        User?                @relation("AssignmentCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  replaces           Assignment?          @relation("Reassignment", fields: [replacesAssignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  replacedBy         Assignment?          @relation("Reassignment")
+  travelBeforeCover  Assignment?          @relation("TravelBeforeCover", fields: [travelBeforeCoveredById, assigneeId], references: [id, assigneeId], onDelete: Restrict, onUpdate: Restrict)
+  travelBeforeCovers Assignment[]         @relation("TravelBeforeCover")
+  travelAfterCover   Assignment?          @relation("TravelAfterCover", fields: [travelAfterCoveredById, assigneeId], references: [id, assigneeId], onDelete: Restrict, onUpdate: Restrict)
+  travelAfterCovers  Assignment[]         @relation("TravelAfterCover")
+  overrides          SchedulingOverride[] @relation("OverrideSubject")
+  relatedOverrides   SchedulingOverride[] @relation("OverrideRelatedAssignment")
+  workReports        WorkReport[]
+  attendance         AttendanceRecord?
+
+  /// Target of the same-employee composite cover-link foreign keys.
+  @@unique([id, assigneeId])
   @@index([assigneeId, status])
   @@index([createdById, createdAt])
+  @@index([assigneeId, plannedStartAt])
+  @@index([shiftId])
+  @@index([responseStatus, plannedStartAt])
+  @@index([travelBeforeCoveredById])
+  @@index([travelAfterCoveredById])
+}
+
+/// Append-only structured manager decision for one warning instance (§7.3).
+model SchedulingOverride {
+  id                      String            @id @default(cuid())
+  assignmentId            String
+  warningType             SchedulingWarning
+  relatedAssignmentId     String?
+  relatedUnavailabilityId String?
+  /// Canonical warning facts; any change makes the override stale.
+  factsFingerprint        String
+  /// Internal manager reason (workers see only "acknowledged by a manager", N8).
+  reason                  String
+  createdById             String
+  createdAt               DateTime          @default(now())
+
+  assignment            Assignment              @relation("OverrideSubject", fields: [assignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  relatedAssignment     Assignment?             @relation("OverrideRelatedAssignment", fields: [relatedAssignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  relatedUnavailability EmployeeUnavailability? @relation(fields: [relatedUnavailabilityId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdBy             User                    @relation("OverrideCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([assignmentId])
+}
+
+/// Employee-declared time off (D12). Reason is a code only; no medical details.
+model EmployeeUnavailability {
+  id          String               @id @default(cuid())
+  userId      String
+  startsAt    DateTime             @db.Timestamptz(3)
+  endsAt      DateTime             @db.Timestamptz(3)
+  reason      UnavailabilityReason
+  /// Owner and managers only.
+  note        String?
+  createdById String
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  user      User                 @relation("UnavailabilityUser", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdBy User                 @relation("UnavailabilityCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  overrides SchedulingOverride[]
+
+  @@index([userId, startsAt])
+}
+
+/// An employee's own account of what was worked. Submitted values never change;
+/// only the status and review fields do. Never confirmed attendance by itself.
+model WorkReport {
+  id                        String                  @id @default(cuid())
+  assignmentId              String
+  submittedById             String
+  version                   Int
+  status                    WorkReportStatus        @default(SUBMITTED)
+  actualStartAt             DateTime                @db.Timestamptz(3)
+  actualEndAt               DateTime                @db.Timestamptz(3)
+  breakMinutes              Int                     @default(0)
+  actualTravelBeforeMinutes Int                     @default(0)
+  actualTravelAfterMinutes  Int                     @default(0)
+  reportedWorkingMinutes    Int
+  comment                   String?
+  submittedAt               DateTime                @default(now()) @db.Timestamptz(3)
+  reviewedById              String?
+  reviewedAt                DateTime?               @db.Timestamptz(3)
+  returnReasonCode          WorkReportReturnReason?
+  returnComment             String?
+
+  assignment  Assignment         @relation(fields: [assignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  submittedBy User               @relation("WorkReportSubmittedBy", fields: [submittedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reviewedBy  User?              @relation("WorkReportReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  records     AttendanceRecord[]
+
+  @@unique([assignmentId, version])
+  /// Target of the same-assignment composite foreign key of AttendanceRecord.
+  @@unique([id, assignmentId])
+  @@index([status, submittedAt])
+  @@index([submittedById])
+  @@index([reviewedById])
+}
+
+/// Manager-confirmed attendance, at most one per assignment. No row = not recorded.
+model AttendanceRecord {
+  id                        String            @id @default(cuid())
+  assignmentId              String            @unique
+  outcome                   AttendanceOutcome
+  source                    AttendanceSource
+  sourceReportId            String?
+  actualStartAt             DateTime?         @db.Timestamptz(3)
+  actualEndAt               DateTime?         @db.Timestamptz(3)
+  breakMinutes              Int               @default(0)
+  actualTravelBeforeMinutes Int               @default(0)
+  actualTravelAfterMinutes  Int               @default(0)
+  actualWorkingMinutes      Int
+  confirmedById             String
+  confirmedAt               DateTime          @db.Timestamptz(3)
+  version                   Int               @default(0)
+  createdById               String
+  createdAt                 DateTime          @default(now())
+  updatedAt                 DateTime          @updatedAt
+
+  assignment   Assignment           @relation(fields: [assignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  sourceReport WorkReport?          @relation(fields: [sourceReportId, assignmentId], references: [id, assignmentId], onDelete: Restrict, onUpdate: Restrict)
+  confirmedBy  User                 @relation("AttendanceConfirmedBy", fields: [confirmedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdBy    User                 @relation("AttendanceCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  revisions    AttendanceRevision[]
+
+  @@index([actualStartAt])
+  @@index([sourceReportId, assignmentId])
+  @@index([confirmedById])
+  @@index([createdById])
+}
+
+/// Append-only history of one attendance record (enforced by the service).
+model AttendanceRevision {
+  id                 String                      @id @default(cuid())
+  attendanceRecordId String
+  revision           Int
+  snapshot           Json
+  correctionReason   AttendanceCorrectionReason?
+  /// Manager-only.
+  correctionComment  String?
+  actorId            String
+  createdAt          DateTime                    @default(now())
+
+  record AttendanceRecord @relation(fields: [attendanceRecordId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actor  User             @relation("AttendanceRevisionActor", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([attendanceRecordId, revision])
+  @@index([actorId])
+}
+
+// Event Management (docs/EVENT_MANAGEMENT_PLAN.md). An event is the parent of
+// shifts; assignments, attendance and performance are reached through them.
+// There is no equipment column or table: that integration is still pending.
+
+enum EventType {
+  CORPORATE_EVENT
+  CONCERT
+  CONFERENCE
+  PRIVATE_EVENT
+  EXHIBITION
+  OTHER
+}
+
+enum EventStatus {
+  DRAFT
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model Event {
+  id                    String      @id @default(cuid())
+  name                  String
+  type                  EventType
+  status                EventStatus @default(DRAFT)
+  /// Manager-only, like clientContact and internalNotes.
+  clientName            String?
+  clientContact         String?
+  venue                 String
+  address               String?
+  plannedStartAt        DateTime    @db.Timestamptz(3)
+  plannedEndAt          DateTime    @db.Timestamptz(3)
+  /// Responsible manager.
+  managerId             String
+  description           String?
+  technicalRequirements String?
+  internalNotes         String?
+  cancelledAt           DateTime?   @db.Timestamptz(3)
+  cancelledById         String?
+  cancelReason          String?
+  version               Int         @default(0)
+  createdById           String
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  manager     User    @relation("EventManager", fields: [managerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdBy   User    @relation("EventCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  cancelledBy User?   @relation("EventCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  shifts      Shift[]
+
+  @@index([plannedStartAt])
+  @@index([status, plannedStartAt])
+  @@index([managerId])
+  @@index([createdById])
+  @@index([cancelledById])
 }
 
 model EquipmentLocation {

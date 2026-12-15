@@ -32,13 +32,55 @@ export type AssignmentCreateInput = {
 
 export const CREATE_FIELDS = ["title", "description", "assigneeId", "dueAt"] as const;
 
+/**
+ * Scheduling columns of Assignment (prisma/schema.prisma, Stage 2). The legacy
+ * endpoints never accept them (docs/SCHEDULING_DESIGN.md §23.6); scheduled
+ * assignments are created and changed only through the scheduling endpoints.
+ */
+export const SCHEDULING_FIELDS = [
+  "shiftId",
+  "timingMode",
+  "startOffsetMinutes",
+  "endOffsetMinutes",
+  "plannedStartAt",
+  "plannedEndAt",
+  "travelBeforeMinutes",
+  "travelAfterMinutes",
+  "travelBeforeCoveredById",
+  "travelAfterCoveredById",
+  "dutySpecialization",
+  "isTeamLead",
+  "responseStatus",
+  "responseSource",
+  "respondedAt",
+  "respondedById",
+  "lateAcceptance",
+  "declineReasonCode",
+  "declineComment",
+  "lateWithdrawal",
+  "withdrawal",
+  "cancelledAt",
+  "cancelledById",
+  "cancelReason",
+  "replacesAssignmentId",
+  "version",
+] as const;
+
+export const SCHEDULING_FIELD_ERROR = "Scheduling fields cannot be set through this endpoint.";
+
+function rejectUnknownKeys(body: Record<string, unknown>, allowed: readonly string[], message: string): FieldErrors {
+  const errors: FieldErrors = {};
+  for (const key of Object.keys(body)) {
+    if (allowed.includes(key)) continue;
+    errors[key] = (SCHEDULING_FIELDS as readonly string[]).includes(key) ? SCHEDULING_FIELD_ERROR : message;
+  }
+  return errors;
+}
+
 /** Validates a POST /api/assignments body. */
 export function parseAssignmentCreate(body: unknown): ValidationResult<AssignmentCreateInput> {
   if (!isPlainObject(body)) return { ok: false, errors: { body: "Request body must be a JSON object." } };
-  const errors: FieldErrors = {};
-  for (const key of Object.keys(body)) {
-    if (!(CREATE_FIELDS as readonly string[]).includes(key)) errors[key] = "This field cannot be set here.";
-  }
+  const errors: FieldErrors = rejectUnknownKeys(body, CREATE_FIELDS, "This field cannot be set here.");
   if (Object.keys(errors).length > 0) return { ok: false, errors };
 
   const title = typeof body.title === "string" ? body.title.trim() : "";
@@ -83,6 +125,11 @@ export function parseAssignmentCreate(body: unknown): ValidationResult<Assignmen
   return { ok: true, value: { title, description, assigneeId: assigneeId as string, dueAt } };
 }
 
+/** Validates a PATCH /api/assignments/[id] details update (same allowlist as create). */
+export function parseAssignmentUpdate(body: unknown): ValidationResult<AssignmentCreateInput> {
+  return parseAssignmentCreate(body);
+}
+
 export type AssignmentStatusInput = { status: AssignmentStatus; expectedStatus: AssignmentStatus | null };
 
 /**
@@ -92,10 +139,8 @@ export type AssignmentStatusInput = { status: AssignmentStatus; expectedStatus: 
  */
 export function parseAssignmentStatusUpdate(body: unknown): ValidationResult<AssignmentStatusInput> {
   if (!isPlainObject(body)) return { ok: false, errors: { body: "Request body must be a JSON object." } };
-  const errors: FieldErrors = {};
-  for (const key of Object.keys(body)) {
-    if (key !== "status" && key !== "expectedStatus") errors[key] = "This field cannot be changed here.";
-  }
+  // CANCELLED is not a legacy status: it can never be requested here.
+  const errors: FieldErrors = rejectUnknownKeys(body, ["status", "expectedStatus"], "This field cannot be changed here.");
   if (!isAssignmentStatus(body.status)) errors.status = "Choose a valid assignment status.";
   if (body.expectedStatus !== undefined && !isAssignmentStatus(body.expectedStatus)) {
     errors.expectedStatus = "Unknown status.";

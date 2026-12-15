@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AppHeader, MANAGER_NAV, WORKER_NAV } from "@/components/app-header";
+import { Avatar } from "@/components/ui/avatar";
 import { EmployeeProfileView } from "@/components/employees/employee-profile";
+import { EmployeeScheduling } from "@/components/scheduling/employee-schedule";
 import { AuthorizationError } from "@/lib/auth/authorize";
 import { requirePageUser } from "@/lib/auth/page-guards";
 import { hasPermission } from "@/lib/auth/permissions";
@@ -43,10 +45,13 @@ export default async function EmployeeProfilePage({ params }: PageProps) {
     <main className="page-shell">
       <AppHeader nav={canManage ? MANAGER_NAV : WORKER_NAV} />
       <section className="welcome compact profile-head">
-        <div>
-          <p className="eyebrow">{isOwn ? "MY PROFILE" : "EMPLOYEE PROFILE"}</p>
-          <h1>{employee.displayName}</h1>
-          <p className="subheading">{employee.jobTitle ?? "No job title yet"}</p>
+        <div className="person">
+          <Avatar name={employee.displayName} size="large" />
+          <div>
+            <p className="eyebrow">{isOwn ? "MY PROFILE" : "EMPLOYEE PROFILE"}</p>
+            <h1>{employee.displayName}</h1>
+            <p className="subheading">{employee.jobTitle ?? "No job title yet"}</p>
+          </div>
         </div>
         {canManage && (
           <div className="head-actions">
@@ -65,7 +70,8 @@ export default async function EmployeeProfilePage({ params }: PageProps) {
         assignmentsHref={assignmentsHref}
         employee={employee}
       />
-      <footer className="page-footer">IOSIS OPERATIONS HUB <span>FOUNDATION PREVIEW</span></footer>
+      {hasPermission(viewer.role, "schedule.manage") && employee.role === "WORKER" && <EmployeeScheduling employeeId={employee.id} />}
+      <footer className="page-footer">IOSIS OPERATIONS HUB <span>TIMES ARE ASIA/TASHKENT</span></footer>
     </main>
   );
 }
