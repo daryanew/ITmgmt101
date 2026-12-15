@@ -35,6 +35,7 @@ function check(name, condition) {
 const valid = parseEquipmentAllocation(base);
 check("valid zoned reservation parses as one unit", valid.ok && valid.value.quantity === 1);
 check("missing optional responsible user is allowed", parseEquipmentAllocation({ ...base, responsibleUserId: null }).ok);
+check("zero allocation quantity is rejected", !parseEquipmentAllocation({ ...base, quantity: 0 }).ok);
 check("quantity above one is rejected", !parseEquipmentAllocation({ ...base, quantity: 2 }).ok);
 check("invalid or reversed reservation interval is rejected", !parseEquipmentAllocation({ ...base, reservedFrom: "2036-06-01T14:00:00Z" }).ok);
 check("timezone-free date is rejected", !parseEquipmentAllocation({ ...base, reservedUntil: "2036-06-01T14:00:00" }).ok);

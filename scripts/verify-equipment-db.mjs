@@ -49,6 +49,7 @@ async function main(url) {
   const results = [];
   const equipmentIds = [];
   const userIds = [];
+  const eventIds = [];
   const locationNames = [];
   const runId = randomBytes(5).toString("hex");
   const prefix = `eqtest_${runId}_`;
@@ -58,6 +59,44 @@ async function main(url) {
   };
   const isCheckConstraintViolation = (error) =>
     error?.code === "P2004" || (error instanceof Error && /code: "23514"/.test(error.message));
+  const isForeignKeyViolation = (error) =>
+    error?.code === "P2003" ||
+    error?.meta?.code === "23503" ||
+    (error instanceof Error && /23503/.test(error.message));
+  async function expectCheckViolation(name, attempt, countRows) {
+    const before = await countRows();
+    let error;
+    try {
+      await attempt();
+    } catch (caught) {
+      error = caught;
+    }
+    const unchanged = await countRows() === before;
+    const rejected = isCheckConstraintViolation(error) && unchanged;
+    check(
+      name,
+      rejected,
+      rejected ? "" : error?.code ?? `${error?.name ?? "no error code"}: ${error?.message ?? "constraint did not reject the row"}`,
+    );
+  }
+  async function expectForeignKeyViolation(name, attempt) {
+    let error;
+    try {
+      await attempt();
+    } catch (caught) {
+      error = caught;
+    }
+    const rejected = isForeignKeyViolation(error);
+    check(
+      name,
+      rejected,
+      rejected
+        ? ""
+        : error
+          ? `${error.code ?? error.name} ${error.meta?.code ?? ""}: ${error.message}`
+          : "foreign key did not reject the operation",
+    );
+  }
 
   globalThis.__equipmentDb = (key) => {
     const current = context.getStore();
@@ -109,7 +148,7 @@ async function main(url) {
 
   const { EquipmentOperationError, checkoutEquipment, reserveEquipmentAllocation } =
     await import(pathToFileURL(path.join(ROOT, "src/lib/equipment/service.ts")).href);
-  const tables = ["User", "AuditEvent", "EquipmentLocation", "Equipment", "EquipmentAllocation", "EquipmentTransaction"];
+  const tables = ["User", "AuthSession", "Event", "AuditEvent", "EquipmentLocation", "Equipment", "EquipmentAllocation", "EquipmentTransaction", "EquipmentDamageReport"];
   async function snapshot() {
     const state = {};
     for (const table of tables) {
@@ -235,6 +274,28 @@ async function main(url) {
       check("anon, authenticated, and service_role have no direct Data API privileges", denied.length === 0, denied.join(", "));
     }
 
+    const [eventForeignKey] = await admin.$queryRaw`
+      SELECT confdeltype, confupdtype, convalidated
+      FROM pg_constraint
+      WHERE conrelid = 'public."EquipmentAllocation"'::regclass
+        AND conname = 'EquipmentAllocation_eventId_fkey'
+        AND contype = 'f'
+    `;
+    check(
+      "EquipmentAllocation.eventId references Event with ON DELETE/UPDATE RESTRICT",
+      eventForeignKey?.confdeltype === "r" && eventForeignKey?.confupdtype === "r" && eventForeignKey?.convalidated,
+    );
+    const [reservationTypes] = await admin.$queryRaw`
+      SELECT count(*)::int AS count
+      FROM pg_attribute
+      WHERE attrelid = 'public."EquipmentAllocation"'::regclass
+        AND attname IN ('reservedFrom', 'reservedUntil')
+        AND atttypid = 'timestamptz'::regtype
+        AND atttypmod = 3
+        AND NOT attisdropped
+    `;
+    check("reservation endpoints use TIMESTAMPTZ(3)", reservationTypes.count === 2);
+
     await admin.user.createMany({
       data: [
         { id: managerId, telegramId: `${telegramPrefix}manager`, displayName: "Equipment test manager", role: "MANAGER" },
@@ -242,9 +303,55 @@ async function main(url) {
       ],
     });
     userIds.push(managerId, workerId);
+    await admin.$executeRaw`
+      INSERT INTO public."Event" (
+        "id", "name", "type", "venue", "plannedStartAt", "plannedEndAt",
+        "managerId", "createdById", "updatedAt"
+      ) VALUES (
+        ${eventId}, 'Equipment database test event', 'OTHER'::public."EventType",
+        'Test venue', ${start}, ${end}, ${managerId}, ${managerId}, CURRENT_TIMESTAMP
+      )
+    `;
+    eventIds.push(eventId);
 
     const checkoutItem = await createEquipment("checkout");
+    const missingEvent = await reserveEquipmentAllocation(manager, {
+      ...allocationInput(checkoutItem.id),
+      eventId: `${eventId}_missing`,
+    }).then(() => null, (error) => error);
+    check(
+      "service returns not-found for an event that does not exist",
+      missingEvent instanceof EquipmentOperationError && missingEvent.status === 404,
+    );
     await reserveEquipmentAllocation(manager, allocationInput(checkoutItem.id));
+    const allocationsBeforeMissingEvent = await admin.equipmentAllocation.count({ where: { equipmentId: checkoutItem.id } });
+    await expectForeignKeyViolation(
+      "allocation rejects an eventId that does not exist",
+      () => admin.equipmentAllocation.create({
+        data: {
+          eventId: `${eventId}_missing`,
+          equipmentId: checkoutItem.id,
+          responsibleUserId: workerId,
+          reservedFrom: start,
+          reservedUntil: end,
+          createdById: managerId,
+        },
+      }),
+    );
+    check(
+      "missing Event reference creates no allocation",
+      await admin.equipmentAllocation.count({ where: { equipmentId: checkoutItem.id } }) === allocationsBeforeMissingEvent,
+    );
+    await expectForeignKeyViolation(
+      "referenced Event id cannot be updated",
+      () => admin.$executeRaw`UPDATE public."Event" SET "id" = ${`${eventId}_changed`} WHERE "id" = ${eventId}`,
+    );
+    await expectForeignKeyViolation(
+      "referenced Event cannot be deleted",
+      () => admin.$executeRaw`DELETE FROM public."Event" WHERE "id" = ${eventId}`,
+    );
+    const remainingEventRows = await admin.$queryRaw`SELECT "id" FROM public."Event" WHERE "id" = ${eventId}`;
+    check("restricted Event remains available after rejected updates", remainingEventRows.length === 1);
     const checkoutRace = await race(
       "concurrent checkout",
       () => checkoutEquipment(worker, checkoutItem.id),
@@ -267,6 +374,27 @@ async function main(url) {
     check("duplicate checkout is rejected with a conflict", duplicateError instanceof EquipmentOperationError && duplicateError.status === 409);
     check("duplicate checkout does not write another history row", await admin.equipmentTransaction.count({ where: { equipmentId: checkoutItem.id, type: "CHECKOUT" } }) === 1);
 
+    const activeBeforeUnavailableRace = await admin.equipmentAllocation.count({
+      where: { equipmentId: checkoutItem.id, status: { in: ["RESERVED", "CHECKED_OUT"] } },
+    });
+    const unavailableRace = await race(
+      "unavailable equipment reservation",
+      () => reserveEquipmentAllocation(manager, allocationInput(checkoutItem.id)),
+      () => reserveEquipmentAllocation(manager, allocationInput(checkoutItem.id)),
+    );
+    check(
+      "simultaneous reservations both reject equipment already checked out",
+      unavailableRace.length === 2 && unavailableRace.every((result) =>
+        result.status === "rejected" && result.reason instanceof EquipmentOperationError && result.reason.status === 409
+      ),
+    );
+    check(
+      "unavailable equipment race creates no additional allocation",
+      await admin.equipmentAllocation.count({
+        where: { equipmentId: checkoutItem.id, status: { in: ["RESERVED", "CHECKED_OUT"] } },
+      }) === activeBeforeUnavailableRace,
+    );
+
     const allocationItem = await createEquipment("allocation");
     const allocationRace = await race(
       "overlapping allocation",
@@ -287,41 +415,83 @@ async function main(url) {
     );
     check("adjacent half-open reservation intervals do not overlap", await admin.equipmentAllocation.count({ where: { equipmentId: allocationItem.id, status: "RESERVED" } }) === 2);
 
-    const beforeInvalid = await admin.equipmentAllocation.count({ where: { equipmentId: allocationItem.id } });
-    let quantityError;
-    try {
-      await admin.equipmentAllocation.create({
-        data: {
-          eventId, equipmentId: allocationItem.id, responsibleUserId: workerId, quantity: 2,
-          reservedFrom: new Date(end.getTime() + 2 * HOUR), reservedUntil: new Date(end.getTime() + 3 * HOUR),
-          createdById: managerId,
-        },
-      });
-    } catch (error) {
-      quantityError = error;
-    }
-    check(
-      "database constraint rejects allocation quantity greater than one",
-      isCheckConstraintViolation(quantityError) &&
-        await admin.equipmentAllocation.count({ where: { equipmentId: allocationItem.id } }) === beforeInvalid,
-      quantityError?.code ?? `${quantityError?.name ?? "no error code"}: ${quantityError?.message ?? "constraint did not reject the row"}`,
+    const allocationCount = () => admin.equipmentAllocation.count({ where: { equipmentId: allocationItem.id } });
+    const invalidAllocation = (data) => admin.equipmentAllocation.create({
+      data: {
+        eventId, equipmentId: allocationItem.id, responsibleUserId: workerId,
+        reservedFrom: new Date(end.getTime() + 2 * HOUR),
+        reservedUntil: new Date(end.getTime() + 3 * HOUR),
+        createdById: managerId,
+        ...data,
+      },
+    });
+    await expectCheckViolation(
+      "database rejects zero EquipmentAllocation quantity",
+      () => invalidAllocation({ quantity: 0 }),
+      allocationCount,
     );
-    let intervalError;
-    try {
-      await admin.equipmentAllocation.create({
+    await expectCheckViolation(
+      "database rejects allocation quantity above one physical unit",
+      () => invalidAllocation({ quantity: 2 }),
+      allocationCount,
+    );
+    await expectCheckViolation(
+      "database rejects EquipmentAllocation version below one",
+      () => invalidAllocation({ version: 0 }),
+      allocationCount,
+    );
+    await expectCheckViolation(
+      "database rejects CANCELLED allocations without cancelledAt",
+      () => invalidAllocation({ status: "CANCELLED" }),
+      allocationCount,
+    );
+    await expectCheckViolation(
+      "database rejects an empty allocation interval",
+      () => invalidAllocation({ reservedFrom: end, reservedUntil: end }),
+      allocationCount,
+    );
+    const equipmentCount = () => admin.equipment.count();
+    await expectCheckViolation(
+      "database rejects Equipment names that are blank",
+      () => admin.equipment.create({
         data: {
-          eventId, equipmentId: allocationItem.id, responsibleUserId: workerId,
-          reservedFrom: end, reservedUntil: end, createdById: managerId,
+          inventoryNumber: `${prefix}blank-name`,
+          name: "   ",
+          category: "SOUND",
+          brand: "Test",
+          model: "Synthetic",
+          condition: "GOOD",
         },
-      });
-    } catch (error) {
-      intervalError = error;
-    }
-    check(
-      "database constraint rejects an empty allocation interval",
-      isCheckConstraintViolation(intervalError) &&
-        await admin.equipmentAllocation.count({ where: { equipmentId: allocationItem.id } }) === beforeInvalid,
-      intervalError?.code ?? `${intervalError?.name ?? "no error code"}: ${intervalError?.message ?? "constraint did not reject the row"}`,
+      }),
+      equipmentCount,
+    );
+    await expectCheckViolation(
+      "database rejects blank required inventory numbers",
+      () => admin.equipment.create({
+        data: {
+          inventoryNumber: " ",
+          name: "Equipment with blank inventory number",
+          category: "SOUND",
+          brand: "Test",
+          model: "Synthetic",
+          condition: "GOOD",
+        },
+      }),
+      equipmentCount,
+    );
+    const damageReportCount = () => admin.equipmentDamageReport.count();
+    await expectCheckViolation(
+      "database rejects RESOLVED damage reports without resolvedAt",
+      () => admin.equipmentDamageReport.create({
+        data: {
+          equipmentId: allocationItem.id,
+          reporterId: workerId,
+          description: "Synthetic unresolved test report",
+          severity: "MINOR",
+          status: "RESOLVED",
+        },
+      }),
+      damageReportCount,
     );
   } catch (error) {
     check("database test execution completed without an unexpected error", false, error?.message ?? error);
@@ -330,9 +500,11 @@ async function main(url) {
       if (equipmentIds.length) {
         await admin.equipmentTransaction.deleteMany({ where: { equipmentId: { in: equipmentIds } } });
         await admin.equipmentAllocation.deleteMany({ where: { equipmentId: { in: equipmentIds } } });
+        await admin.equipmentDamageReport.deleteMany({ where: { equipmentId: { in: equipmentIds } } });
         await admin.equipment.deleteMany({ where: { id: { in: equipmentIds } } });
       }
       if (locationNames.length) await admin.equipmentLocation.deleteMany({ where: { name: { in: locationNames } } });
+      if (eventIds.length) await admin.event.deleteMany({ where: { id: { in: eventIds } } });
       if (userIds.length) {
         await admin.auditEvent.deleteMany({ where: { actorId: { in: userIds } } });
         await admin.authSession.deleteMany({ where: { userId: { in: userIds } } });

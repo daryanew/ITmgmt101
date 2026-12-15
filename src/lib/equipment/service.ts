@@ -586,6 +586,8 @@ export async function reserveEquipmentAllocation(
     const userIds = input.responsibleUserId ? [input.responsibleUserId] : [];
     const { actorRow, users } = await requireActiveActor(tx, actor, userIds);
     assertCanRegister(actorRow.role);
+    const event = await tx.event.findUnique({ where: { id: input.eventId }, select: { id: true } });
+    if (!event) throw new EquipmentOperationError(404, "Event was not found.");
     if (input.responsibleUserId && !users.some((user) => user.id === input.responsibleUserId && user.isActive)) {
       throw new EquipmentOperationError(400, "The responsible employee is not active.");
     }

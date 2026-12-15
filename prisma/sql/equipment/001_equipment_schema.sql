@@ -5,10 +5,31 @@
 -- uncommitted and rolled back when the session closes.
 --
 -- Only new equipment enum types and tables are created. The existing User table
--- is referenced but is not altered. eventId remains an unlinked scalar until
--- the shared Event model is available.
+-- and Event table are referenced but are not altered. Equipment rows represent
+-- individual physical assets; allocations link those rows to existing Events.
 
 BEGIN;
+
+SET LOCAL lock_timeout = '5s';
+
+DO $precondition$
+BEGIN
+  IF to_regclass('public."User"') IS NULL OR to_regclass('public."Event"') IS NULL THEN
+    RAISE EXCEPTION 'precondition failed: public."User" and public."Event" must exist';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE attrelid = to_regclass('public."User"') AND attname = 'id'
+      AND NOT attisdropped AND format_type(atttypid, atttypmod) = 'text'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE attrelid = to_regclass('public."Event"') AND attname = 'id'
+      AND NOT attisdropped AND format_type(atttypid, atttypmod) = 'text'
+  ) THEN
+    RAISE EXCEPTION 'precondition failed: User.id and Event.id must be TEXT';
+  END IF;
+END
+$precondition$;
 
 -- Transaction guard ensures the schema and security scripts run together.
 CREATE TEMP TABLE iosis_equipment_migration_guard (
@@ -94,6 +115,8 @@ CREATE TABLE public."Equipment" (
 
   CONSTRAINT "Equipment_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "Equipment_inventoryNumber_key" UNIQUE ("inventoryNumber"),
+  CONSTRAINT "Equipment_inventoryNumber_nonblank_check" CHECK (btrim("inventoryNumber") <> ''),
+  CONSTRAINT "Equipment_name_nonblank_check" CHECK (btrim("name") <> ''),
   CONSTRAINT "Equipment_currentHolderId_fkey"
     FOREIGN KEY ("currentHolderId")
     REFERENCES public."User" ("id")
@@ -111,8 +134,8 @@ CREATE TABLE public."EquipmentAllocation" (
   "responsibleUserId" TEXT,
   "quantity" INTEGER NOT NULL DEFAULT 1,
   "status" public."EquipmentAllocationStatus" NOT NULL DEFAULT 'RESERVED',
-  "reservedFrom" TIMESTAMP(3) NOT NULL,
-  "reservedUntil" TIMESTAMP(3) NOT NULL,
+  "reservedFrom" TIMESTAMPTZ(3) NOT NULL,
+  "reservedUntil" TIMESTAMPTZ(3) NOT NULL,
   "notes" TEXT,
   "cancelledAt" TIMESTAMP(3),
   "cancelledById" TEXT,
@@ -125,6 +148,13 @@ CREATE TABLE public."EquipmentAllocation" (
   CONSTRAINT "EquipmentAllocation_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "EquipmentAllocation_quantity_check" CHECK ("quantity" = 1),
   CONSTRAINT "EquipmentAllocation_reservation_interval_check" CHECK ("reservedUntil" > "reservedFrom"),
+  CONSTRAINT "EquipmentAllocation_version_check" CHECK ("version" >= 1),
+  CONSTRAINT "EquipmentAllocation_cancellation_check"
+    CHECK ("status" <> 'CANCELLED' OR "cancelledAt" IS NOT NULL),
+  CONSTRAINT "EquipmentAllocation_eventId_fkey"
+    FOREIGN KEY ("eventId")
+    REFERENCES public."Event" ("id")
+    ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT "EquipmentAllocation_equipmentId_fkey"
     FOREIGN KEY ("equipmentId")
     REFERENCES public."Equipment" ("id")
@@ -158,6 +188,8 @@ CREATE TABLE public."EquipmentDamageReport" (
   "updatedAt" TIMESTAMP(3) NOT NULL,
 
   CONSTRAINT "EquipmentDamageReport_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "EquipmentDamageReport_resolution_check"
+    CHECK ("status" <> 'RESOLVED' OR "resolvedAt" IS NOT NULL),
   CONSTRAINT "EquipmentDamageReport_equipmentId_fkey"
     FOREIGN KEY ("equipmentId")
     REFERENCES public."Equipment" ("id")
@@ -235,9 +267,9 @@ CREATE INDEX "Equipment_currentLocationId_idx"
 CREATE INDEX "Equipment_status_category_idx"
   ON public."Equipment" ("status", "category");
 
-CREATE INDEX "EquipmentAllocation_eventId_status_reservedFrom_reservedUntil_idx"
+CREATE INDEX "EquipmentAllocation_event_window_idx"
   ON public."EquipmentAllocation" ("eventId", "status", "reservedFrom", "reservedUntil");
-CREATE INDEX "EquipmentAllocation_equipmentId_status_reservedFrom_reservedUntil_idx"
+CREATE INDEX "EquipmentAllocation_equipment_window_idx"
   ON public."EquipmentAllocation" ("equipmentId", "status", "reservedFrom", "reservedUntil");
 CREATE INDEX "EquipmentAllocation_responsibleUserId_status_idx"
   ON public."EquipmentAllocation" ("responsibleUserId", "status");

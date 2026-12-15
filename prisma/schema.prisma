@@ -524,9 +524,8 @@ model AttendanceRevision {
   @@index([actorId])
 }
 
-// Event Management (docs/EVENT_MANAGEMENT_PLAN.md). An event is the parent of
-// shifts; assignments, attendance and performance are reached through them.
-// There is no equipment column or table: that integration is still pending.
+// Event Management (docs/EVENT_MANAGEMENT_PLAN.md). Equipment allocations link
+// events to individually tracked equipment rows; shifts remain independent.
 
 enum EventType {
   CORPORATE_EVENT
@@ -570,10 +569,11 @@ model Event {
   createdAt             DateTime    @default(now())
   updatedAt             DateTime    @updatedAt
 
-  manager     User    @relation("EventManager", fields: [managerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  createdBy   User    @relation("EventCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  cancelledBy User?   @relation("EventCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  shifts      Shift[]
+  manager              User                  @relation("EventManager", fields: [managerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdBy            User                  @relation("EventCreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  cancelledBy          User?                 @relation("EventCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  shifts               Shift[]
+  equipmentAllocations EquipmentAllocation[]
 
   @@index([plannedStartAt])
   @@index([status, plannedStartAt])
@@ -624,14 +624,15 @@ model EquipmentAllocation {
   responsibleUserId  String?
   quantity           Int                       @default(1)
   status             EquipmentAllocationStatus @default(RESERVED)
-  reservedFrom       DateTime
-  reservedUntil      DateTime
+  reservedFrom       DateTime                  @db.Timestamptz(3)
+  reservedUntil      DateTime                  @db.Timestamptz(3)
   notes              String?                   @db.Text
   cancelledAt        DateTime?
   cancelledById      String?
   cancellationReason String?                   @db.Text
   version            Int                       @default(1)
   createdById        String
+  event              Event                     @relation(fields: [eventId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   equipment          Equipment                 @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
   responsibleUser    User?                     @relation("EquipmentAllocationResponsibleUser", fields: [responsibleUserId], references: [id], onDelete: Restrict)
   cancelledBy        User?                     @relation("EquipmentAllocationCanceller", fields: [cancelledById], references: [id], onDelete: Restrict)
@@ -640,8 +641,8 @@ model EquipmentAllocation {
   createdAt          DateTime                  @default(now())
   updatedAt          DateTime                  @updatedAt
 
-  @@index([eventId, status, reservedFrom, reservedUntil])
-  @@index([equipmentId, status, reservedFrom, reservedUntil])
+  @@index([eventId, status, reservedFrom, reservedUntil], map: "EquipmentAllocation_event_window_idx")
+  @@index([equipmentId, status, reservedFrom, reservedUntil], map: "EquipmentAllocation_equipment_window_idx")
   @@index([responsibleUserId, status])
   @@index([createdById, createdAt])
 }
