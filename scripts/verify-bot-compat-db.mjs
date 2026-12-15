@@ -38,8 +38,29 @@ await runDbSuite({ tag: "bot", title: "bot compatibility" }, async (h) => {
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
     }
-    const messages = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
-    const take = () => {
+    const messages = () => {
+      if (!existsSync(log)) return [];
+      const contents = readFileSync(log, "utf8").trim();
+      return contents ? contents.split("\n").map((line) => JSON.parse(line)) : [];
+    };
+    const take = async ({ quietMs = 300, maxWaitMs = 5000 } = {}) => {
+      const { statSync } = await import("node:fs");
+      const startedAt = Date.now();
+      let lastChangeAt = startedAt;
+      let lastSize = existsSync(log) ? statSync(log).size : 0;
+
+      while (Date.now() - startedAt < maxWaitMs) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const currentSize = existsSync(log) ? statSync(log).size : 0;
+
+        if (currentSize !== lastSize) {
+          lastSize = currentSize;
+          lastChangeAt = Date.now();
+        }
+
+        if (Date.now() - lastChangeAt >= quietMs) break;
+      }
+
       const all = messages();
       rmSync(log, { force: true });
       return all;
@@ -56,36 +77,36 @@ await runDbSuite({ tag: "bot", title: "bot compatibility" }, async (h) => {
     for (const user of Object.values(u)) await session(user.id);
 
     try {
-      take();
+      await take();
       const created = await http("POST", "/api/assignments", u.m.id, { title: `${prefix}task`, assigneeId: u.w.id });
       const taskId = created.body?.assignment?.id;
       check("manager creates a simple task", created.status === 201 && (await responseOf(taskId)) === "NOT_REQUIRED", `${created.status}`);
-      let sent = take();
+      let sent = await take();
       check("the new task message has no response buttons", sent.length === 1 && !sent[0].body.reply_markup && !/accept|decline/i.test(sent[0].body.text), `${sent.length}`);
 
       const edit = { title: `${prefix}task edited`, description: "details", assigneeId: u.w.id, dueAt: "2031-05-01" };
       const edited = await http("PATCH", `/api/assignments/${taskId}`, u.m.id, edit);
       check("manager edits a simple task", edited.status === 200 && edited.body.changed === true && edited.body.assignment.title === edit.title, `${edited.status}`);
-      check("one notification without buttons after the edit", ((sent = take()), sent.length === 1 && !sent[0].body.reply_markup), `${sent.length}`);
+      check("one notification without buttons after the edit", ((sent = await take()), sent.length === 1 && !sent[0].body.reply_markup), `${sent.length}`);
       const again = await http("PATCH", `/api/assignments/${taskId}`, u.m.id, edit);
-      check("the same edit again changes and sends nothing", again.body?.changed === false && take().length === 0, `${again.status}`);
+      check("the same edit again changes and sends nothing", again.body?.changed === false && (await take()).length === 0, `${again.status}`);
       check("a worker cannot edit", (await http("PATCH", `/api/assignments/${taskId}`, u.w.id, edit)).status === 403);
       check("scheduling fields are refused", (await http("PATCH", `/api/assignments/${taskId}`, u.m.id, { ...edit, shiftId: "x" })).status === 400);
       const reassigned = await http("PATCH", `/api/assignments/${taskId}`, u.m.id, { ...edit, assigneeId: u.x.id });
       check("manager reassigns a simple task; it stays without a response", reassigned.status === 200 && (await responseOf(taskId)) === "NOT_REQUIRED", `${reassigned.status}`);
-      check("reassignment messages have no buttons", ((sent = take()), sent.length === 2 && sent.every((m) => !m.body.reply_markup)), `${sent.length}`);
+      check("reassignment messages have no buttons", ((sent = await take()), sent.length === 2 && sent.every((m) => !m.body.reply_markup)), `${sent.length}`);
       await http("PATCH", `/api/assignments/${taskId}`, u.m.id, edit);
-      take();
+      await take();
       const audit = await admin.auditEvent.findMany({ where: { entityId: taskId, action: "assignment.update" } });
       check("the edit is audited without task text", audit.length === 3 && !JSON.stringify(audit).includes("details"), `${audit.length}`);
       const progress = await http("PATCH", `/api/assignments/${taskId}`, u.w.id, { status: "IN_PROGRESS", expectedStatus: "TODO" });
-      check("the worker still changes progress", progress.status === 200 && take().length === 1, `${progress.status}`);
+      check("the worker still changes progress", progress.status === 200 && (await take()).length === 1, `${progress.status}`);
 
       const shift = await newShift(u.m.id);
       const scheduled = await admin.assignment.create({ data: scheduledData(shift, u.w.id, u.m.id, "PENDING") });
       const refused = await http("PATCH", `/api/assignments/${scheduled.id}`, u.m.id, edit);
       check("a shift assignment cannot be edited as a task", refused.status === 409 && refused.body?.code === "USE_SCHEDULED_ENDPOINT", `${refused.status}`);
-      take();
+      await take();
 
       const state = async () => JSON.stringify(await admin.assignment.findMany({ where: { id: { in: [taskId, scheduled.id] } }, orderBy: { id: "asc" } }));
       const before = await state();
@@ -94,20 +115,36 @@ await runDbSuite({ tag: "bot", title: "bot compatibility" }, async (h) => {
       check("a wrong webhook secret is refused", (await hook({}, "wrong-secret")).status === 401);
       const sign = (payload) => `${payload}:${createHmac("sha256", secrets.TELEGRAM_CALLBACK_SECRET).update(payload).digest("hex").slice(0, 16)}`;
       for (const [label, data] of [["accept button", sign(`a:${scheduled.id}:a`)], ["decline button", sign(`a:${scheduled.id}:d`)], ["decline reason button", `r:${scheduled.id}:x`]]) {
-        const response = await hook({ callback_query: { id: "1", data, from: { id: numbers.w } } });
-        sent = take();
+        const response = await hook({
+          callback_query: {
+            id: "1",
+            data,
+            from: { id: numbers.w },
+            message: { chat: { id: numbers.w, type: "private" } },
+          },
+        });
+        sent = await take();
         check(`${label}: answered as unavailable, nothing else sent`, response.status === 200 && sent.length === 1 && sent[0].method === "answerCallbackQuery" && /temporarily unavailable/.test(sent[0].body.text), `${response.status} ${sent.length}`);
       }
       const from = { id: numbers.w };
-      const command = async (text) => {
-        const response = await hook({ message: { text, chat: from, from } });
-        return { status: response.status, text: take().map((m) => m.body.text).join("\n") };
+    const command = async (text) => {
+      const response = await hook({
+        message: {
+          text,
+          chat: { id: numbers.w, type: "private" },
+          from,
+        },
+      });
+      return {
+        status: response.status,
+        text: (await take()).map((m) => m.body.text).join("\n"),
       };
+    };
       const comment = await command(`/declinecomment ${scheduled.id} no`);
       check("/declinecomment is answered as unavailable", comment.status === 200 && /temporarily unavailable/.test(comment.text), `${comment.status}`);
       check("no webhook call changed an assignment", (await state()) === before);
       const schedule = await command("/schedule");
-      check("/schedule lists simple tasks only", schedule.status === 200 && schedule.text.includes(edit.title) && !schedule.text.includes(scheduled.title + "\n"), `${schedule.status}`);
+      check("/schedule lists simple tasks and scheduled shifts", schedule.status === 200 && schedule.text.includes(edit.title) && schedule.text.includes(shift.title), `${schedule.status}`);
       const help = await command("/help");
       check("/help no longer offers /declinecomment", help.status === 200 && !help.text.includes("/declinecomment"), `${help.status}`);
     } finally {

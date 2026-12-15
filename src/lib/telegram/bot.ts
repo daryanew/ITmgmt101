@@ -38,6 +38,8 @@ export async function sendTelegramMessage(
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
       }),
       cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+
     }
   );
 
@@ -71,6 +73,7 @@ export async function answerTelegramCallback(
         text,
       }),
       cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
     }
   );
 

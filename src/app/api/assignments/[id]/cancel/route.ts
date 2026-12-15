@@ -1,9 +1,11 @@
+import { after } from "next/server";
 import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth/authorize";
 import { rejectCrossOriginRequest } from "@/lib/employees/service";
 import { cancelAssignment } from "@/lib/scheduling/assignment-service";
 import { parseCancel } from "@/lib/scheduling/assignment-validation";
 import { readJsonBody, schedulingErrorResponse } from "@/lib/scheduling/http";
+import { notifyScheduledAssignmentCancelled } from "@/lib/telegram/scheduled-notifications";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +20,22 @@ export async function POST(request: Request, context: RouteContext) {
     const actor = await requirePermission("assignments.manage");
     const { id } = await context.params;
     const input = parseCancel(await readJsonBody(request));
-    return NextResponse.json(await cancelAssignment(actor, id, input));
+    const result = await cancelAssignment(actor, id, input);
+
+    if (result.assignment.shiftId) {
+      after(async () => {
+        try {
+          await notifyScheduledAssignmentCancelled(
+            result.assignment.id,
+            result.assignment.cancelReason,
+          );
+        } catch (error) {
+          console.error("Telegram cancellation notification failed:", error);
+        }
+      });
+    }
+
+    return NextResponse.json(result);
   } catch (error) {
     const response = schedulingErrorResponse(error);
     if (response) return response;

@@ -1,3 +1,4 @@
+
 // Accept, decline, withdraw and progress of scheduled assignments
 // (docs/SCHEDULING_DESIGN.md §5, §6, D4, D5, D11, N9-N11, §23.23).
 // Transport independent: actor { id, role } and parsed input only, so the same
@@ -24,6 +25,11 @@ import { LOCK } from "./locks";
 import { runSchedulingTransaction } from "./transaction";
 import type { ProgressStatus, ResponseStatus, ShiftStatus } from "./types";
 import { ID_PATTERN, type ProgressInput, type RespondInput } from "./workflow-validation";
+import {
+  serializeAssignmentSnapshot,
+  type AssignmentSnapshot,
+} from "@/lib/telegram/assignment-snapshot";
+import { loadShift } from "./repository";
 
 const notFound = () => new SchedulingError("NOT_FOUND", "Assignment not found.");
 const stale = () => new SchedulingError("STALE_VERSION", "This assignment was changed. Reload it and try again.");
@@ -65,7 +71,12 @@ async function view(assignmentId: string, own: boolean) {
   return own ? toOwnView(row) : toManagerAssignmentDto(row);
 }
 
-export async function respondToAssignment(actor: AssignmentActor, assignmentId: string, input: RespondInput) {
+export async function respondToAssignment(
+  actor: AssignmentActor,
+  assignmentId: string,
+  input: RespondInput,
+  options?: { telegramSnapshot: AssignmentSnapshot },
+) {
   const found = await findAccessible(actor, assignmentId, "respond");
 
   const outcome = await runSchedulingTransaction(async ({ tx, locks }) => {
@@ -77,6 +88,60 @@ export async function respondToAssignment(actor: AssignmentActor, assignmentId: 
     if (!current || !shift || !current.plannedStartAt || !current.plannedEndAt) throw notFound();
     if (current.status === "CANCELLED") throw new SchedulingError("ASSIGNMENT_CANCELLED", "This assignment has been cancelled.");
     if (current.version !== input.expectedVersion) throw stale();
+
+    // Telegram buttons are valid only for the original assignee and exact
+    // assignment/shift details that were signed when the notification was sent.
+    if (options?.telegramSnapshot) {
+      const expected = options.telegramSnapshot;
+      const lockedActor = users.byId.get(actor.id);
+
+      if (
+        !found.own ||
+        actor.role !== "WORKER" ||
+        !lockedActor ||
+        !lockedActor.isActive ||
+        lockedActor.role !== "WORKER" ||
+        current.assigneeId !== actor.id ||
+        current.id !== expected.assignmentId ||
+        current.shiftId !== expected.shiftId ||
+        current.version !== expected.assignmentVersion
+      ) {
+        throw stale();
+      }
+
+      const currentShift = await loadShift(tx, found.shiftId);
+      if (!currentShift) throw notFound();
+
+      const actual: AssignmentSnapshot = {
+        assignmentId: current.id,
+        shiftId: found.shiftId,
+        assigneeId: current.assigneeId,
+        assignmentVersion: current.version,
+        shiftVersion: currentShift.version,
+        assignmentStatus: current.status,
+        responseStatus: current.responseStatus,
+        timingMode: current.timingMode,
+        plannedStartAt: current.plannedStartAt.toISOString(),
+        plannedEndAt: current.plannedEndAt.toISOString(),
+        travelBeforeMinutes: current.travelBeforeMinutes,
+        travelAfterMinutes: current.travelAfterMinutes,
+        travelBeforeCoveredById: current.travelBeforeCoveredById,
+        travelAfterCoveredById: current.travelAfterCoveredById,
+        dutySpecialization: current.dutySpecialization,
+        isTeamLead: current.isTeamLead,
+        shiftTitle: currentShift.title,
+        locationLabel: currentShift.locationLabel,
+        shiftKind: currentShift.kind,
+        shiftStatus: currentShift.status,
+        shiftStartsAt: currentShift.startsAt.toISOString(),
+        shiftEndsAt: currentShift.endsAt.toISOString(),
+        complexity: currentShift.complexity,
+      };
+
+      if (serializeAssignmentSnapshot(actual) !== serializeAssignmentSnapshot(expected)) {
+        throw stale();
+      }
+    }
 
     // Accepting is judged on the facts as they are now, never on what was shown earlier.
     const facts = input.response === "ACCEPTED" ? await evaluateAssignment(tx, assignmentId) : null;
