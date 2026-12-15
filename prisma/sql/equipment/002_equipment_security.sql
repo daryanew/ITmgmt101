@@ -1,7 +1,7 @@
 -- This file must follow 001_equipment_schema.sql in the same PostgreSQL
 -- session. It verifies the schema transaction guard, applies the existing
 -- Supabase Data API security pattern, then commits both schema and security.
--- RLS is enabled without policies; anon/authenticated cannot access these rows.
+-- RLS is enabled without policies; non-owner API roles cannot access these rows.
 
 DO $guard$
 BEGIN
@@ -24,6 +24,6 @@ REVOKE ALL ON TABLE
   public."EquipmentAllocation",
   public."EquipmentDamageReport",
   public."EquipmentTransaction"
-FROM anon, authenticated;
+FROM anon, authenticated, service_role, PUBLIC;
 
 COMMIT;

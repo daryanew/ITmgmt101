@@ -9,7 +9,7 @@
 -- Prerequisites:
 --   * public."User" exists with a TEXT "id" primary key.
 --   * The equipment tables and equipment enum types do not already exist.
---   * Roles anon and authenticated exist (as in Supabase).
+--   * Roles anon, authenticated, and service_role exist (as in Supabase).
 --   * The SQL Editor role can create objects in public, enable RLS, and revoke
 --     privileges on the new tables.
 
@@ -264,6 +264,6 @@ REVOKE ALL ON TABLE
   public."EquipmentAllocation",
   public."EquipmentDamageReport",
   public."EquipmentTransaction"
-FROM anon, authenticated;
+FROM anon, authenticated, service_role, PUBLIC;
 
 COMMIT;

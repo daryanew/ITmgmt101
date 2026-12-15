@@ -3,28 +3,67 @@
 
 BEGIN TRANSACTION READ ONLY;
 
--- Each row should show table_exists=true, rls_enabled=true, and both
--- *_no_table_privileges=true.
+-- Each row should show table_exists=true, rls_enabled=true, and all
+-- *_no_*_privileges=true.
 SELECT
   expected.table_name,
   table_class.oid IS NOT NULL AS table_exists,
   COALESCE(table_class.relrowsecurity, FALSE) AS rls_enabled,
-  NOT COALESCE(
-    has_table_privilege(
-      'anon',
-      table_class.oid,
-      'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN'
-    ),
-    FALSE
+  NOT EXISTS (
+    SELECT 1
+    FROM unnest(
+      ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']::TEXT[]
+      || CASE
+           WHEN current_setting('server_version_num')::INTEGER >= 170000
+             THEN ARRAY['MAINTAIN']::TEXT[]
+           ELSE ARRAY[]::TEXT[]
+         END
+    ) AS p(privilege_name)
+    WHERE has_table_privilege('anon', table_class.oid, p.privilege_name)
   ) AS anon_no_table_privileges,
-  NOT COALESCE(
-    has_table_privilege(
+  NOT has_any_column_privilege(
+    'anon',
+    table_class.oid,
+    'SELECT,INSERT,UPDATE,REFERENCES'
+  ) AS anon_no_column_privileges,
+  NOT EXISTS (
+    SELECT 1
+    FROM unnest(
+      ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']::TEXT[]
+      || CASE
+           WHEN current_setting('server_version_num')::INTEGER >= 170000
+             THEN ARRAY['MAINTAIN']::TEXT[]
+           ELSE ARRAY[]::TEXT[]
+         END
+    ) AS p(privilege_name)
+    WHERE has_table_privilege(
       'authenticated',
       table_class.oid,
-      'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN'
-    ),
-    FALSE
-  ) AS authenticated_no_table_privileges
+      p.privilege_name
+    )
+  ) AS authenticated_no_table_privileges,
+  NOT has_any_column_privilege(
+    'authenticated',
+    table_class.oid,
+    'SELECT,INSERT,UPDATE,REFERENCES'
+  ) AS authenticated_no_column_privileges,
+  NOT EXISTS (
+    SELECT 1
+    FROM unnest(
+      ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']::TEXT[]
+      || CASE
+           WHEN current_setting('server_version_num')::INTEGER >= 170000
+             THEN ARRAY['MAINTAIN']::TEXT[]
+           ELSE ARRAY[]::TEXT[]
+         END
+    ) AS p(privilege_name)
+    WHERE has_table_privilege('service_role', table_class.oid, p.privilege_name)
+  ) AS service_role_no_table_privileges,
+  NOT has_any_column_privilege(
+    'service_role',
+    table_class.oid,
+    'SELECT,INSERT,UPDATE,REFERENCES'
+  ) AS service_role_no_column_privileges
 FROM (
   VALUES
     ('EquipmentLocation'),
