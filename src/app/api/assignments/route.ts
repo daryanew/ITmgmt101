@@ -1,5 +1,5 @@
 
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth/authorize";
 import {
   assignmentErrorResponse,
@@ -77,8 +77,14 @@ export async function POST(request: Request) {
 
     const assignment = await createAssignment(actor, input.value);
 
-    // Notification failure must not undo the successful assignment.
-    await notifyAssignmentCreated(assignment);
+    // Send Telegram notification after the API response.
+    after(async () => {
+      try {
+        await notifyAssignmentCreated(assignment);
+      } catch (error) {
+        console.error("Telegram assignment creation notification failed:", error);
+      }
+    });
 
     return NextResponse.json({ assignment }, { status: 201 });
   } catch (error) {

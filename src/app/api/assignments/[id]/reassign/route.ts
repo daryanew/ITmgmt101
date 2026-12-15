@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+﻿import { after, NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth/authorize";
 import { rejectCrossOriginRequest } from "@/lib/employees/service";
 import { reassignAssignment } from "@/lib/scheduling/assignment-service";
@@ -21,13 +21,19 @@ export async function POST(request: Request, context: RouteContext) {
     const input = parseReassign(await readJsonBody(request));
     const result = await reassignAssignment(actor, id, input);
 
-await notifyScheduledAssignmentReassigned(
-  result.replaced.id,
-  result.assignment.id,
-  result.replaced.status === "CANCELLED",
-);
+    after(async () => {
+      try {
+        await notifyScheduledAssignmentReassigned(
+          result.replaced.id,
+          result.assignment.id,
+          result.replaced.status === "CANCELLED",
+        );
+      } catch (error) {
+        console.error("Telegram reassignment notification failed:", error);
+      }
+    });
 
-return NextResponse.json(result, { status: 201 });
+    return NextResponse.json(result, { status: 201 });
   } catch (error) {
     const response = schedulingErrorResponse(error);
     if (response) return response;

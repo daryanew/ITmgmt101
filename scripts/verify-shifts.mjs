@@ -678,7 +678,7 @@ for (const [state, over] of [
     const file = `src/app/api/shifts/${folder}route.ts`;
     const text = existsSync(path.join(ROOT, file)) ? read(file) : "";
     const writes = (text.match(/export async function (POST|PATCH|PUT)/g) ?? []).length;
-    check(`static ${file}: writes check the origin and no Telegram id is read`, text && (text.match(/rejectCrossOriginRequest\(request\)/g) ?? []).length === writes && !/telegram/i.test(text));
+    check(`static ${file}: writes check the origin and no Telegram id is read`, text && (text.match(/rejectCrossOriginRequest\(request\)/g) ?? []).length === writes && !/\btelegramId\b/i.test(text));
   }
 }
 

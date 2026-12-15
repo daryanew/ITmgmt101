@@ -1,10 +1,11 @@
-import { NextResponse } from "next/server";
+﻿import { after, NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth/authorize";
 import { rejectCrossOriginRequest } from "@/lib/employees/service";
 import { cancelEvent } from "@/lib/events/event-service";
 import { previewEventCancellation } from "@/lib/events/event-views";
 import { parseEventCancel } from "@/lib/events/validation";
 import { readJsonBody, schedulingErrorResponse } from "@/lib/scheduling/http";
+import { notifyScheduledAssignmentCancelled } from "@/lib/telegram/scheduled-notifications";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +24,7 @@ export async function GET(_request: Request, context: RouteContext) {
   }
 }
 
-// POST /api/events/[id]/cancel - schedule.manage. Body: { cancelReason, expectedVersion, expectedCancelShiftIds, keepShiftIds }.
+// POST /api/events/[id]/cancel - schedule.manage.
 export async function POST(request: Request, context: RouteContext) {
   try {
     const crossOrigin = rejectCrossOriginRequest(request);
@@ -32,7 +33,23 @@ export async function POST(request: Request, context: RouteContext) {
     const actor = await requirePermission("schedule.manage");
     const { id } = await context.params;
     const input = parseEventCancel(await readJsonBody(request));
-    return NextResponse.json(await cancelEvent(actor, id, input));
+
+    const result = await cancelEvent(actor, id, input);
+
+    for (const assignmentId of result.cancelledAssignmentIds) {
+      after(async () => {
+        try {
+          await notifyScheduledAssignmentCancelled(
+            assignmentId,
+            input.cancelReason,
+          );
+        } catch {
+          // Telegram delivery must not turn a successful event cancellation into an API failure.
+        }
+      });
+    }
+
+    return NextResponse.json(result);
   } catch (error) {
     const response = schedulingErrorResponse(error);
     if (response) return response;

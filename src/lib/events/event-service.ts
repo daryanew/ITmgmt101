@@ -289,7 +289,16 @@ export async function cancelEvent(actor: EventActor, eventId: string, input: Eve
       entityId: eventId,
       metadata: { from: event.status, cancelledShiftIds: cancelIds, retainedShiftIds: retainedIds, cancelledAssignmentCount: cancelledAssignments, version: updated.version },
     });
-    return { id: eventId, version: updated.version, cancelledShiftIds: cancelIds, retainedShiftIds: retainedIds, cancelledAssignmentCount: cancelledAssignments };
+    return {
+      id: eventId,
+      version: updated.version,
+      cancelledShiftIds: cancelIds,
+      retainedShiftIds: retainedIds,
+      cancelledAssignmentCount: cancelledAssignments,
+      cancelledAssignmentIds: cancel.flatMap((s) =>
+        s.active.map((assignment) => assignment.id),
+      ),
+    };
   });
 }
 

@@ -1,5 +1,5 @@
-
-import { NextResponse } from "next/server";
+﻿
+import { after, NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth/authorize";
 import { rejectCrossOriginRequest } from "@/lib/employees/service";
 import { createScheduledAssignments } from "@/lib/scheduling/assignment-service";
@@ -36,9 +36,15 @@ export async function POST(request: Request, context: RouteContext) {
     const input = parseScheduledCreate(await readJsonBody(request));
     const result = await createScheduledAssignments(actor, id, input);
 
-    await notifyScheduledAssignmentsCreated(
-      result.assignments.map((assignment) => assignment.id),
-    );
+    after(async () => {
+      try {
+        await notifyScheduledAssignmentsCreated(
+          result.assignments.map((assignment) => assignment.id),
+        );
+      } catch (error) {
+        console.error("Telegram assignment notification failed:", error);
+      }
+    });
 
     return NextResponse.json(result, { status: 201 });
   } catch (error) {

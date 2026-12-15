@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { listOwnSchedule } from "@/lib/scheduling/assignment-service";
+import { ownScheduleDetails } from "@/lib/scheduling/view-service";
+import { SchedulingError } from "@/lib/scheduling/errors";
 
 import { respondToAssignment } from "@/lib/telegram/pending-responses";
 import {
@@ -10,10 +12,6 @@ import {
   TELEGRAM_RESPONSES_ENABLED,
 } from "@/lib/telegram/availability";
 
-import {
-  verifyAssignmentCallbackData,
-  verifyDeclineReasonCallbackData,
-} from "@/lib/telegram/callbacks";
 
 import { buildDeclineReasonKeyboard } from "@/lib/telegram/decline-keyboard";
 import { getDeclineReasonLabel } from "@/lib/telegram/decline-reasons";
@@ -24,6 +22,12 @@ import {
   answerTelegramCallback,
   sendTelegramMessage,
 } from "@/lib/telegram/bot";
+
+import {
+  createAssignmentCallbackData,
+  verifyAssignmentCallbackData,
+  verifyDeclineReasonCallbackData,
+} from "@/lib/telegram/callbacks";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -61,6 +65,35 @@ function isValidWebhookSecret(
   return timingSafeEqual(received, expected);
 }
 
+function getTelegramResponseErrorMessage(error: unknown): string {
+  if (!(error instanceof SchedulingError)) {
+    return "Could not record your response. Please try again.";
+  }
+
+  switch (error.code) {
+    case "STALE_VERSION":
+    case "CONCURRENT_CHANGE":
+    case "FACTS_CHANGED":
+      return "This assignment has changed. Please check the latest notification.";
+
+    case "ASSIGNMENT_CANCELLED":
+    case "SHIFT_CANCELLED":
+      return "This assignment or shift has been cancelled.";
+
+    case "ASSIGNEE_INACTIVE":
+    case "FORBIDDEN":
+      return "You are no longer authorized to respond to this assignment.";
+
+    case "INVALID_STATE":
+    case "TRANSITION_NOT_ALLOWED":
+    case "ACCEPTANCE_GATED":
+      return "This assignment can no longer be responded to.";
+
+    default:
+      return "Could not record your response. Please try again.";
+  }
+}
+
 async function findTelegramEmployee(telegramUserId: number) {
   return prisma.user.findUnique({
     where: { telegramId: String(telegramUserId) },
@@ -71,6 +104,45 @@ async function findTelegramEmployee(telegramUserId: number) {
       isActive: true,
     },
   });
+}
+
+
+function splitTelegramText(text: string, maxLength = 4000): string[] {
+  const chunks: string[] = [];
+  let current = "";
+
+  for (const line of text.split("\n")) {
+    const pieces: string[] = [];
+    let piece = "";
+
+    for (const character of line) {
+      if (piece.length + character.length > maxLength) {
+        pieces.push(piece);
+        piece = character;
+      } else {
+        piece += character;
+      }
+    }
+
+    if (piece || line.length === 0) {
+      pieces.push(piece);
+    }
+
+    for (const part of pieces) {
+      const candidate = current ? `${current}\n${part}` : part;
+
+      if (candidate.length > maxLength && current) {
+        chunks.push(current);
+        current = part;
+      } else {
+        current = candidate;
+      }
+    }
+  }
+
+  if (current) chunks.push(current);
+
+  return chunks;
 }
 
 async function handleSchedule(message: TelegramMessage) {
@@ -163,6 +235,10 @@ async function handleSchedule(message: TelegramMessage) {
   }
 
   const scheduledAssignments = schedule.assignments;
+  const scheduleDetails = await ownScheduleDetails(
+    { id: employee.id, role: employee.role },
+    scheduledAssignments.map((assignment) => assignment.id),
+  );
 
   if (scheduledAssignments.length > 0) {
     lines.push(`🗓️ SCHEDULED SHIFTS (${scheduledAssignments.length})`, "");
@@ -171,12 +247,24 @@ async function handleSchedule(message: TelegramMessage) {
       const shift = assignment.shift;
 
       if (!shift) continue;
+      const event = scheduleDetails[assignment.id]?.event;
 
       lines.push(
         `${index + 1}. ${shift.title}`,
         `Location: ${shift.locationLabel || "Not specified"}`,
       );
 
+      if (event) {
+        lines.push(
+          `Event: ${event.name}`,
+          `Event status: ${event.status.replace(/_/g, " ")}`,
+          `Venue: ${event.venue || "Not specified"}`,
+          `Address: ${event.address || "Not specified"}`,
+          `Event time: ${formatter.format(new Date(event.plannedStartAt))}`,
+          `Manager: ${event.managerName || "Not specified"}`,
+          `Attendance expected: ${event.stillExpected ? "Yes" : "No"}`,
+        );
+      }
       if (assignment.plannedStartAt && assignment.plannedEndAt) {
         lines.push(
           `Your assigned time: ${formatter.format(new Date(assignment.plannedStartAt))} – ${formatter.format(new Date(assignment.plannedEndAt))}`,
@@ -222,7 +310,11 @@ lines.push(
     lines.push("You don't have any upcoming tasks or scheduled shifts right now.");
   }
 
-  await sendTelegramMessage(chatId, lines.join("\n"));
+  const messages = splitTelegramText(lines.join("\n"));
+
+  for (const messageText of messages) {
+    await sendTelegramMessage(chatId, messageText);
+  }
 }
 
 async function handleMessage(message: TelegramMessage) {
@@ -350,7 +442,6 @@ async function handleAssignmentCallback(
     );
     return;
   }
-
   try {
     await respondToAssignment(
       { id: employee.id, role: employee.role },
@@ -361,7 +452,19 @@ async function handleAssignmentCallback(
       },
       { telegramSnapshot: snapshot },
     );
+  } catch (error) {
+    console.error("Telegram acceptance failed:", error);
 
+    await answerTelegramCallback(
+      callback.id,
+      getTelegramResponseErrorMessage(error),
+    );
+    return;
+  }
+
+  // The acceptance is now recorded. Telegram delivery failures
+  // must not make the employee think the database operation failed.
+  try {
     await answerTelegramCallback(
       callback.id,
       "Your acceptance has been recorded.",
@@ -371,13 +474,47 @@ async function handleAssignmentCallback(
       String(callback.from.id),
       "You accepted the assignment successfully.",
     );
-  } catch (error) {
-    console.error("Telegram acceptance failed:", error);
+  } catch {
+    console.error("Could not send Telegram acceptance confirmation.");
+  }
 
-    await answerTelegramCallback(
-      callback.id,
-      "Could not record your response. Please try again.",
+  // Offer withdrawal only when the existing scheduling lifecycle allows it.
+  try {
+    const currentSnapshot = await loadAssignmentSnapshot(
+      verified.assignmentId,
     );
+
+    if (currentSnapshot) {
+      const details = await ownScheduleDetails(
+        { id: employee.id, role: employee.role },
+        [verified.assignmentId],
+      );
+
+      const canWithdraw =
+        details[verified.assignmentId]?.actions.decline?.withdrawal === true;
+
+      if (canWithdraw) {
+        await sendTelegramMessage(
+          String(callback.from.id),
+          "You can withdraw your acceptance if your plans change.",
+          {
+            inline_keyboard: [
+              [
+                {
+                  text: "Withdraw",
+                  callback_data: createAssignmentCallbackData(
+                    currentSnapshot,
+                    "DECLINED",
+                  ),
+                },
+              ],
+            ],
+          },
+        );
+      }
+    }
+  } catch {
+    console.error("Could not prepare the Telegram withdrawal option.");
   }
 }
 
@@ -437,6 +574,7 @@ async function handleDeclineReasonCallback(
     return;
   }
 
+
   try {
     await respondToAssignment(
       { id: employee.id, role: employee.role },
@@ -448,20 +586,27 @@ async function handleDeclineReasonCallback(
       },
       { telegramSnapshot: snapshot },
     );
+  } catch (error) {
+    console.error("Telegram decline failed:", error);
 
+    await answerTelegramCallback(
+      callback.id,
+      getTelegramResponseErrorMessage(error),
+    );
+    return;
+  }
+
+  // The decline is recorded. Telegram delivery failures must not
+  // make the employee think the database operation failed.
+  try {
     await answerTelegramCallback(callback.id, "Decline recorded.");
 
     await sendTelegramMessage(
       String(callback.from.id),
       `You declined the assignment.\nReason: ${getDeclineReasonLabel(verified.reasonCode)}`,
     );
-  } catch (error) {
-    console.error("Telegram decline failed:", error);
-
-    await answerTelegramCallback(
-      callback.id,
-      "Could not record your response. Please try again.",
-    );
+  } catch {
+    console.error("Could not send Telegram decline confirmation.");
   }
 }
 
@@ -528,6 +673,7 @@ async function handleDeclineComment(
     return;
   }
 
+
   try {
     await respondToAssignment(
       { id: employee.id, role: employee.role },
@@ -540,18 +686,25 @@ async function handleDeclineComment(
       },
       { telegramSnapshot: snapshot },
     );
-
-    await sendTelegramMessage(
-      String(message.chat.id),
-      "Your decline and explanation have been recorded.",
-    );
   } catch (error) {
     console.error("Telegram decline comment failed:", error);
 
     await sendTelegramMessage(
       String(message.chat.id),
-      "Could not record your response. Check that the assignment is still awaiting your response.",
+      getTelegramResponseErrorMessage(error),
     );
+    return;
+  }
+
+  // The decline and explanation are recorded. Confirmation delivery
+  // must not change the result of the database operation.
+  try {
+    await sendTelegramMessage(
+      String(message.chat.id),
+      "Your decline and explanation have been recorded.",
+    );
+  } catch {
+    console.error("Could not send Telegram decline-comment confirmation.");
   }
 }
 

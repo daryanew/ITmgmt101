@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+﻿import { after, NextResponse } from "next/server";
 import { requirePermission, requireUser } from "@/lib/auth/authorize";
 import { assignmentErrorResponse, updateAssignment, updateAssignmentStatus } from "@/lib/assignments/service";
 import { isValidAssignmentId, parseAssignmentStatusUpdate, parseAssignmentUpdate } from "@/lib/assignments/validation";
@@ -54,7 +54,15 @@ export async function PATCH(request: Request, context: RouteContext) {
         return NextResponse.json({ error: "Please correct the assignment details.", fieldErrors: details.errors }, { status: 400 });
       }
       const { previousAssigneeId, ...result } = await updateAssignment(actor, id, details.value);
-      if (result.changed) await notifyAssignmentChanged(result.assignment, previousAssigneeId);
+      if (result.changed) {
+        after(async () => {
+          try {
+            await notifyAssignmentChanged(result.assignment, previousAssigneeId);
+          } catch (error) {
+            console.error("Telegram assignment notification failed:", error);
+          }
+        });
+      }
       return NextResponse.json(result);
     }
 
@@ -64,7 +72,15 @@ export async function PATCH(request: Request, context: RouteContext) {
     }
 
     const result = await updateAssignmentStatus(actor, id, input.value);
-    if (result.changed) await notifyAssignmentStatusChanged(id, input.value.status);
+    if (result.changed) {
+      after(async () => {
+        try {
+          await notifyAssignmentStatusChanged(id, input.value.status);
+        } catch (error) {
+          console.error("Telegram status notification failed:", error);
+        }
+      });
+    }
     return NextResponse.json(result);
   } catch (error) {
     const response = assignmentErrorResponse(error);
