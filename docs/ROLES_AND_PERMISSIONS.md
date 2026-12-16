@@ -26,7 +26,7 @@ The application has exactly two system roles, defined by the Prisma enum `UserRo
 | `assignments.view_all` / `assignments.manage` | ✅ / ✅ | — | read / write |
 | `schedule.view_all` / `schedule.manage` | ✅ / ✅ | — | read / write |
 | `workload.view_all` / `workload.manage` | ✅ / ✅ | — | read / write |
-| `equipment.view_all` / `equipment.manage` | ✅ / ✅ | — | read / write |
+| `equipment.view_all` / `equipment.manage` | ✅ / ✅ | — | read / manage |
 | `work_completion.view_all` / `work_completion.manage` | ✅ / ✅ | — | read / write |
 | `reports.view` | ✅ | — | read |
 | `users.manage` | ✅ | — | write (user administration, incl. roles) |
@@ -36,6 +36,7 @@ The application has exactly two system roles, defined by the Prisma enum `UserRo
 | `assignments.respond_own` | — | ✅ | write: accept/decline own assignment |
 | `schedule.view_own` | — | ✅ | read, own |
 | `equipment.view_own` | — | ✅ | read, own |
+| `equipment.transact_own` | — | ✅ | write: confirm checkout and return of personally allocated equipment |
 | `workload.view_own` | ✅ | ✅ | read, own |
 | `work_completion.view_own` | — | ✅ | read, own |
 | `work_completion.submit_own` | — | ✅ | write: report completion of own work |
@@ -43,7 +44,7 @@ The application has exactly two system roles, defined by the Prisma enum `UserRo
 
 ### Read is not write
 
-Permission to **view** a record never grants permission to **change** it. `*.view*` permissions allow reading only; changes require `*.manage`, `*.respond_own` or `*.submit_own`. Each endpoint must check the permission for what it actually does (a `GET` checks a read permission, a `PATCH`/`POST`/`DELETE` checks a write permission).
+Permission to **view** a record never grants permission to **change** it. `*.view*` permissions allow reading only; changes require `*.manage`, `*.respond_own`, `*.submit_own` or the explicit `equipment.transact_own` permission. Each endpoint must check the permission for what it actually does (a `GET` checks a read permission, a `PATCH`/`POST`/`DELETE` checks a write permission).
 
 Record-level rules are listed in `RECORD_ACCESS` in `permissions.ts`, with read and write actions separated:
 
@@ -52,7 +53,7 @@ Record-level rules are listed in `RECORD_ACCESS` in `permissions.ts`, with read 
 | `employeeProfile` | `employees.view` or own + `employees.view_own` (owner = the employee's `User.id`) | `manage` (`employees.manage`) |
 | `assignment` | `assignments.view_all` or own + `assignments.view_own` (owner = `Assignment.assigneeId`) | `manage` (`assignments.manage`), `respond` (own + `assignments.respond_own`), `updateStatus` (`assignments.manage`, or own + `assignments.respond_own`) |
 | `schedule` | `schedule.view_all` or own + `schedule.view_own` | `manage` (`schedule.manage`) |
-| `equipment` | `equipment.view_all` or own + `equipment.view_own` | `manage` (`equipment.manage`) |
+| `equipment` | `equipment.view_all` or own + `equipment.view_own` | `manage` (`equipment.manage`); `transact` (`equipment.manage`, or own + `equipment.transact_own`, scoped to an active allocation's responsible user) |
 | `workload` | `workload.view_all` or own + `workload.view_own` | `manage` (`workload.manage`) |
 | `workCompletion` | `work_completion.view_all` or own + `work_completion.view_own` | `submit` (own + `work_completion.submit_own`), `manage` (`work_completion.manage`) |
 | `availability` | `schedule.view_all` or own + `schedule.view_own` (owner = `EmployeeUnavailability.userId`) | `manage` (`schedule.manage`, or own + `availability.manage_own`) |

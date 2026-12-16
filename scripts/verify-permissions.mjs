@@ -39,7 +39,7 @@ check("unknown permission name is denied", !hasPermission("MANAGER", "everything
 check("permissionsForRole(unknown) is empty", permissionsForRole("DIRECTOR").length === 0);
 
 // --- Required permissions exist
-for (const permission of ["assignments.respond_own", "workload.view_own", "employees.manage", "audit.view"]) {
+for (const permission of ["assignments.respond_own", "equipment.transact_own", "workload.view_own", "employees.manage", "audit.view"]) {
   check(`permission exists: ${permission}`, ALL_PERMISSIONS.includes(permission));
 }
 check("no duplicate permission names", new Set(ALL_PERMISSIONS).size === ALL_PERMISSIONS.length);
@@ -81,6 +81,13 @@ check("WORKER can read own work completion", canAccessRecord(worker, "workComple
 check("WORKER cannot manage (approve) own work completion", !canAccessRecord(worker, "workCompletion", "manage", worker.id));
 check("WORKER can read own schedule", canAccessRecord(worker, "schedule", "read", worker.id));
 check("WORKER cannot change own schedule", !canAccessRecord(worker, "schedule", "manage", worker.id));
+check("WORKER transacts own equipment", canAccessRecord(worker, "equipment", "transact", worker.id));
+check("WORKER cannot transact another worker's equipment", !canAccessRecord(worker, "equipment", "transact", otherWorkerId));
+check("WORKER cannot transact equipment without an owner", !canAccessRecord(worker, "equipment", "transact", null));
+check("MANAGER transacts any equipment", canAccessRecord(manager1, "equipment", "transact", otherWorkerId));
+check("MANAGER can transact unallocated equipment", canAccessRecord(manager1, "equipment", "transact", null));
+check("WORKER has equipment.transact_own", hasPermission("WORKER", "equipment.transact_own"));
+check("MANAGER uses equipment.manage, not equipment.transact_own", !hasPermission("MANAGER", "equipment.transact_own"));
 
 // --- Ownership (owner comes from the database record)
 for (const resource of Object.keys(RECORD_ACCESS)) {
